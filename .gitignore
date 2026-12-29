@@ -17,3 +17,5 @@ test-data/
 docs/Phase*_Report.md
 docs/images/*
 !docs/images/p5_shadows.jpg
+!docs/images/export_window.jpg
+!docs/images/blender_panel.jpg

@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "replay189_helper"
-version = "1.0.0"
+version = "1.1.0"
 name = "Replay Export 1.8.9 Helper"
-tagline = "Camera, light and 60 poses per second for Minecraft 1.8.9 replays"
+tagline = "Cameras, light, arms and particles for Minecraft 1.8.9 replays"
 maintainer = "Replay Export 1.8.9"
 type = "add-on"
 tags = ["Animation", "Import-Export"]

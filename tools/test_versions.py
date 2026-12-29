@@ -8,6 +8,7 @@ that nothing else does, pictures of the other camera have to be the same.
 With particles, items that are picked up fly on for a moment: only those may differ, and they are listed.
 """
 import hashlib, importlib.util, json, os, sys, tempfile, zipfile
+sys.dont_write_bytecode = True  # nothing may be added to the folder of a release
 import addon_utils, bpy
 import numpy as np
 

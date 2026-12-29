@@ -33,10 +33,10 @@ import numpy as np
 bl_info = {
     "name": "Replay Export 1.8.9 Helper",
     "author": "Replay Export 1.8.9",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (5, 3, 0),
     "location": "File > Import",
-    "description": "Camera, light and 60 poses per second for replays from Minecraft 1.8.9",
+    "description": "Cameras, light, first-person arms, particles and 60 poses per second for replays from Minecraft 1.8.9",
     "category": "Import-Export",
 }
 TESTED = (5, 3)
@@ -545,7 +545,7 @@ def read_first_person(z, files):
 
 
 def read_hand(z, files):
-    """The optional arms and held items of the first-person view, see docs/Blender.md."""
+    """The optional arms and held items of the first-person view, see docs/File_Format.md."""
     version = json.loads(z.read("extras.json")).get("hand") if "extras.json" in files else None
     if version is None:
         return None
@@ -1120,7 +1120,7 @@ BACKGROUNDS = 0.15, 0.65  # display values behind a half see-through particle fo
 
 
 def read_particles(z, files):
-    """The optional particles, see docs/Blender.md: tables of pictures, particles, and what each particle looked like at every step."""
+    """The optional particles, see docs/File_Format.md: tables of pictures, particles, and what each particle looked like at every step."""
     version = json.loads(z.read("extras.json")).get("particles") if "extras.json" in files else None
     if version is None:
         return None
@@ -1534,7 +1534,7 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first
         report("The file was exported without Minecraft's shading, so the scene needs your own lamps")
     if look:
         minecraft_look(replay["materials"], _materials(empty.users_collection[0]), info, entities, shadows == "SUN")
-    empty[MARK] = "1.0.0"
+    empty[MARK] = "1.1.0"
     fov = info["verticalFovDegrees"]
     first_frame, last = empty.animation_data.action.frame_range
     step = (last - first_frame) / max(1, len(fov) - 1)

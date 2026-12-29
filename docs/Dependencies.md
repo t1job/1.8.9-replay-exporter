@@ -10,8 +10,8 @@
 | Java | 8, 64-bit (tested with 8u514-b01) | the launcher brings its own Java 8 | no |
 | Blender | 5.3.1 | blender.org or Steam | no |
 | World Export Blender add-on | 1.5.1, format 2.2 | github.com/Igrium/mc-world-export | no |
-| Replay Export 1.8.9 (mod) | 1.0.0 | this package | yes |
-| Replay Export 1.8.9 Helper (Blender) | 1.0.0 | this package | yes |
+| Replay Export 1.8.9 (mod) | 1.1.0 | this package | yes |
+| Replay Export 1.8.9 Helper (Blender) | 1.1.0 | this package | yes |
 
 These are the versions it was tested with. The mod asks Forge for ReplayMod but does not check its version. The helper asks for Blender 5.3 or newer, and gives a warning in anything other than 5.3.
 

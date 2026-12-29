@@ -6,6 +6,7 @@ version = re.search(r'mod_version=(\S+)', read('gradle.properties'))[1]
 helper = re.search(r'\nversion = "(.+?)"', read('blender/blender_manifest.toml'))[1]
 assert f'VERSION = "{version}"' in read('src/main/java/com/replayexport189/ReplayExportMod.java'), 'mod version differs'
 assert f'"version": ({helper.replace(".", ", ")})' in read('blender/setup_replay_camera.py'), 'helper version differs'
+assert f'empty[MARK] = "{helper}"' in read('blender/setup_replay_camera.py'), 'version in the scene differs'
 jars = list((R / 'build/libs').glob('*.jar')); assert [j.name for j in jars] == [f'replayexport-1.8.9-{version}.jar'], jars
 with zipfile.ZipFile(jars[0]) as z:
     foreign = [n for n in z.namelist() if not re.match(r'(META-INF|assets|assets/replayexport189|com|com/replayexport189)(/|$)|mcmod\.info$|LICENSE', n) or n.startswith('com/') and not 'com/replayexport189/'.startswith(n) and not n.startswith('com/replayexport189/')]
@@ -18,7 +19,7 @@ if out.exists(): shutil.rmtree(out)  # only ever holds what this script puts the
 shutil.copy2(jars[0], out / 'minecraft')
 subprocess.run([sys.executable, '-I', str(R / 'tools/pack_helper.py'), str(out / f'blender/replay189_helper-{helper}.zip')], check=True, stdout=subprocess.DEVNULL)
 shutil.copy2(R / 'blender/setup_replay_camera.py', out / 'blender'); shutil.copy2(R / 'LICENSE', out); shutil.copy2(R / 'README.md', out)
-for d in ('Installation', 'Exporting', 'Blender', 'Known_Limitations', 'Dependencies', 'Release_Checklist'):
+for d in ('Installation', 'Exporting', 'Blender', 'Known_Limitations', 'Dependencies', 'Changelog', 'File_Format', 'Release_Checklist'):
     text = read(f'docs/{d}.md'); (out / f'docs/{d}.md').write_text(text, encoding='utf8', newline='\n')
     for i in re.findall(r'\((images/[^)]+)\)', text): shutil.copy2(R / 'docs' / i, out / 'docs/images')
 for i in re.findall(r'\((docs/images/[^)]+)\)', read('README.md')): shutil.copy2(R / i, out / i)
@@ -34,7 +35,7 @@ for d in out.rglob('*.md'):  # every link inside the package must work
     for link in re.findall(r'\]\((?!https?:)([^)#]+)', d.read_text(encoding='utf8')):
         assert (d.parent / link).exists(), (d.name, link)
 names = [f.relative_to(out).as_posix() for f in out.rglob('*') if f.is_file()] + zipfile.ZipFile(out / f'source-{version}.zip').namelist()
-bad = [n for n in names if re.search(r'\.(mcpr|replay|blend)$|replaymod-.*\.jar|worldexport', n)]; assert not bad, bad
+bad = [n for n in names if re.search(r'\.(mcpr|replay|blend|pyc)$|replaymod-.*\.jar|worldexport', n)]; assert not bad, bad
 me = pathlib.Path.home().name.encode()
 with zipfile.ZipFile(out / f'source-{version}.zip') as z: bad = [n for n in z.namelist() if me in z.read(n)]
 assert not bad, ('user name in', bad)
