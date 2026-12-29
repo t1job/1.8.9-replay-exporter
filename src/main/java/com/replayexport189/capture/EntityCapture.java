@@ -7,6 +7,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.AbstractClientPlayer;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.network.NetworkPlayerInfo;
+import net.minecraft.client.particle.EntityFX;
+import net.minecraft.client.particle.EntityPickupFX;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.RenderHelper;
@@ -28,6 +30,7 @@ import net.minecraftforge.fml.relauncher.ReflectionHelper;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
@@ -54,6 +57,12 @@ public final class EntityCapture {
     private static final int MAX_COLORS = 8;
     private static final Method COLOR_MULTIPLIER = ReflectionHelper.findMethod(RendererLivingEntity.class, null,
             new String[]{"getColorMultiplier", "func_77030_a"}, EntityLivingBase.class, float.class, float.class);
+
+    private static final Field PICKED = ReflectionHelper.findField(EntityPickupFX.class, "field_174840_a");
+    private static final Field PICKER = ReflectionHelper.findField(EntityPickupFX.class, "field_174843_ax");
+    private static final Field PICKUP_AGE = ReflectionHelper.findField(EntityPickupFX.class, "age", "field_70594_ar");
+    private static final Field PICKUP_LIFE = ReflectionHelper.findField(EntityPickupFX.class, "maxAge", "field_70593_as");
+    private static final Field PICKUP_HEIGHT = ReflectionHelper.findField(EntityPickupFX.class, "field_174841_aA");
 
     /** What makes two draws in different samples the same object. */
     private static final class Key {
@@ -116,8 +125,10 @@ public final class EntityCapture {
     public final Set<String> unsupported = new TreeSet<String>();
     public final Set<String> warnings = new TreeSet<String>();
     final DrawRecorder recorder;
-    final Lightmap lightmap;
+    public final Lightmap lightmap;
     final int steps;
+    /** Also capture things that fly to whoever picks them up. The game counts them among the particles. */
+    public boolean pickups;
     private long skinWaitBudgetMs = 15000;
     public long nanos;
 
@@ -155,8 +166,9 @@ public final class EntityCapture {
                     key = "copy:" + e.getEntityId();
                     seen.add(key);
                 }
-                sample(manager, key, e, origin, tick, partial);
+                sample(manager, key, e, origin, tick, partial, e.isBurning() ? 15728880 : e.getBrightnessForRender(partial));
             }
+            if (pickups) for (EntityFX fx : ParticleCapture.layers(mc)[3][1]) if (fx instanceof EntityPickupFX) pickup(manager, (EntityPickupFX) fx, seen, origin, tick, partial);
         } finally {
             recorder.end();
             mc.entityRenderer.disableLightmap();
@@ -172,13 +184,36 @@ public final class EntityCapture {
         nanos += System.nanoTime() - started;
     }
 
+    /** What somebody picks up flies to them for three more ticks, although it is not in the world any more. As EntityPickupFX draws it. */
+    private void pickup(RenderManager manager, EntityPickupFX fx, Set<Object> seen, int[] origin, int tick, float partial) throws Exception {
+        Entity e = (Entity) PICKED.get(fx), to = (Entity) PICKER.get(fx);
+        Object key = e.getClass().getName() + ":" + e.getEntityId();
+        if (!seen.add(key)) return;
+        float f = (PICKUP_AGE.getInt(fx) + partial) / PICKUP_LIFE.getInt(fx);
+        f *= f;
+        double x = e.posX, y = e.posY, z = e.posZ, lx = e.lastTickPosX, ly = e.lastTickPosY, lz = e.lastTickPosZ;
+        try {
+            e.posX = e.lastTickPosX = x + (to.lastTickPosX + (to.posX - to.lastTickPosX) * partial - x) * f;
+            e.posY = e.lastTickPosY = y + (to.lastTickPosY + (to.posY - to.lastTickPosY) * partial + PICKUP_HEIGHT.getFloat(fx) - y) * f;
+            e.posZ = e.lastTickPosZ = z + (to.lastTickPosZ + (to.posZ - to.lastTickPosZ) * partial - z) * f;
+            sample(manager, key, e, origin, tick, partial, fx.getBrightnessForRender(partial));
+        } finally {
+            e.posX = x;
+            e.posY = y;
+            e.posZ = z;
+            e.lastTickPosX = lx;
+            e.lastTickPosY = ly;
+            e.lastTickPosZ = lz;
+        }
+    }
+
     private static String type(Entity e) {
         String s = EntityList.getEntityString(e);
         return e instanceof EntityPlayer ? "Player" : s != null ? s : e.getClass().getSimpleName().replaceAll("^Entity", "");
     }
 
     @SuppressWarnings("unchecked")
-    private void sample(RenderManager manager, Object key, Entity e, int[] origin, int tick, float partial) throws Exception {
+    private void sample(RenderManager manager, Object key, Entity e, int[] origin, int tick, float partial, int packed) throws Exception {
         String type = type(e);
         Render<Entity> render = (Render<Entity>) (Render<?>) manager.getEntityRenderObject(e);
         if (render == null) {
@@ -190,7 +225,6 @@ public final class EntityCapture {
             e.lastTickPosY = e.posY;
             e.lastTickPosZ = e.posZ;
         }
-        int packed = e.isBurning() ? 15728880 : e.getBrightnessForRender(partial);
         GlStateManager.matrixMode(GL11.GL_MODELVIEW);
         GlStateManager.loadIdentity();
         GlStateManager.enableTexture2D();

@@ -7,7 +7,7 @@ import net.minecraftforge.fml.relauncher.ReflectionHelper;
 import java.lang.reflect.Method;
 
 /** Minecraft's light colours (sun, torches, brightness setting) at the start of the export, without torch flicker. */
-final class Lightmap {
+public final class Lightmap {
     private final int[] colors;
 
     Lightmap(Minecraft mc, float partial) throws ReflectiveOperationException {

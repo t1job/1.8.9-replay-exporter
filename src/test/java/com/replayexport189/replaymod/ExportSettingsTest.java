@@ -51,6 +51,20 @@ public class ExportSettingsTest {
     }
 
     @Test
+    public void particles() throws Exception {
+        File f = dir.newFile();
+        assertEquals("off without a choice", 0, ExportSettings.load(f).particles);
+        for (int blocks : new int[]{16, 64, 0}) {
+            ExportSettings s = new ExportSettings();
+            s.particles = blocks;
+            s.save(f);
+            assertEquals(blocks, ExportSettings.load(f).particles);
+        }
+        Files.write(f.toPath(), "particles=1000".getBytes("UTF-8"));
+        assertEquals(0, ExportSettings.load(f).particles);
+    }
+
+    @Test
     public void badFilesLeaveTheDefaults() throws Exception {
         File f = dir.newFile();
         for (String text : new String[]{"", "radius=-4\nposes=many\nshading=\nfolder=", "folder=D:\\users\\new", "\u0000\u0001garbage=="}) {

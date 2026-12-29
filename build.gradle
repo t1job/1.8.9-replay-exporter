@@ -40,6 +40,11 @@ java {
 
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 
+// Forge loads CorePlugin before the game; the same jar is also an ordinary mod
+jar {
+    manifest { attributes 'FMLCorePlugin': 'com.replayexport189.core.CorePlugin', 'FMLCorePluginContainsFMLMod': 'true' }
+}
+
 processResources {
     inputs.property 'version', project.version
     filesMatching('mcmod.info') { expand version: project.version }

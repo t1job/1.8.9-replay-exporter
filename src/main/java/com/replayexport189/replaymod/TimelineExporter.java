@@ -7,8 +7,10 @@ import com.replayexport189.capture.EntityCapture;
 import com.replayexport189.capture.EntityWriter;
 import com.replayexport189.capture.FirstPersonCapture;
 import com.replayexport189.capture.FixedRandom;
+import com.replayexport189.capture.ParticleCapture;
 import com.replayexport189.capture.WorldMesher;
 import com.replayexport189.capture.WorldRecorder;
+import com.replayexport189.core.Dice;
 import com.replayexport189.format.FirstPersonFile;
 import com.replayexport189.format.RecordingCheck;
 import com.replayexport189.format.ReplayArchive;
@@ -72,9 +74,17 @@ public final class TimelineExporter {
     public UUID firstPerson;
     /** Also capture that player's own arms and held items, as separate objects. */
     public boolean arms, items;
+    /** Up to how many blocks from the camera particles are captured: {@link ParticleCapture#NEAR}, {@link ParticleCapture#WIDE} or 0 for none. */
+    public int particles;
+    /** Only during the capture. Tests also look at it. */
+    ParticleCapture effects;
+    /** Game ticks run since the preroll began, and the replay time where that was. */
+    private int run, runStart;
     private FirstPersonCapture eyes;
     /** Only during the capture. Tests also look at it. */
     EntityCapture entities;
+    /** Block position that the exported coordinates count from. */
+    int[] origin;
     private int step;
     /** Only tests change this: more samples show what the game draws between the exported ones. */
     public int rate = RATE;
@@ -165,6 +175,9 @@ public final class TimelineExporter {
             throw e;
         }
         if (firstPerson != null) eyes = new FirstPersonCapture(firstPerson, arms, items);
+        effects = null;
+        if (particles > 0 && Dice.ready()) effects = new ParticleCapture(particles, eyes);
+        else if (particles > 0) notes.add("Particles were not exported: the part of this mod that Forge loads at the start is missing, or another mod has replaced the game's particle code.");
         Player player = new Player();
         player.start(timeline);
         WorldRecorder world = null;
@@ -175,7 +188,7 @@ public final class TimelineExporter {
             int begin = clock;
             CameraCapture camera = new CameraCapture();
             WorldClient level = null;
-            int[] origin = null;
+            origin = null;
             for (step = 0; step <= (total - 1) * steps; step++) {
                 int sample = step / steps;
                 boolean between = step % steps != 0;
@@ -188,6 +201,7 @@ public final class TimelineExporter {
                     world = new WorldRecorder(level, radius, shaded, partial);
                     camera.sky(level, view, partial);
                     entities = new EntityCapture(mc, partial, steps);
+                    entities.pickups = effects != null;
                     origin = new int[]{cx << 4, 0, cz << 4};
                 } else if (mc.theWorld != level) {
                     throw new IOException("The recording changes to another world " + sample / (double) rate + " s into the camera path "
@@ -202,6 +216,7 @@ public final class TimelineExporter {
                 }
                 entities.sample(mc, origin, step, partial);
                 if (eyes != null) eyes.hand(mc, entities, world, step, partial);
+                if (effects != null) effects.sample(origin, step, partial, entities.lightmap);
                 if (testListener != null && !between) testListener.onSample(sample, partial);
                 if (listener != null && !between) listener.onSample(sample, partial);
                 progress.show("Step 2 of 3: Capturing the replay", ExportScreen.clock(sample * 1000L / rate) + " of "
@@ -209,6 +224,7 @@ public final class TimelineExporter {
             }
             return write(camera, entities, world, origin, total, started, begin);
         } finally {
+            if (effects != null) effects.stop();
             if (world != null) world.stop();
             if (entities != null) entities.stop();
             if (!player.getFuture().isDone()) player.getFuture().cancel(false);
@@ -231,9 +247,16 @@ public final class TimelineExporter {
         timer.elapsedPartialTicks = timer.renderPartialTicks = 0;
         timer.timerSpeed = 1;
         ReplaySender sender = handler.getReplaySender();
+        runStart = start % TICK;
+        run = 0;
         if (sender.currentTimeStamp() <= 0) sender.sendPacketsTill(1);
         sender.sendPacketsTill(0); // going back makes ReplayMod reload the recording
+        if (effects != null) {
+            effects.start();
+            effects.tick(run, runStart);
+        }
         for (int t = start % TICK; t <= start; t += TICK) {
+            if (effects != null) effects.lead = start - t <= ParticleCapture.LEAD * TICK;
             sender.sendPacketsTill(t);
             settle();
             tick();
@@ -284,6 +307,8 @@ public final class TimelineExporter {
     private void tick() throws Exception {
         if (eyes != null) eyes.tick(mc);
         mc.runTick();
+        run++;
+        if (effects != null) effects.tick(run, runStart + run * TICK);
     }
 
     private double exactTime() {
@@ -357,10 +382,13 @@ public final class TimelineExporter {
         archive.putJson("camera_info.json", camera.info(RATE, steps, shaded));
         EntityWriter rigs = new EntityWriter(entities, world);
         rigs.write(archive);
+        if (effects != null) effects.finish(world);
         WorldMesher mesher = new WorldMesher(world);
         mesher.write(archive, origin);
         if (eyes != null) firstPerson(archive, rigs, mesher, total);
         String hand = eyes == null || eyes.poses() == 0 ? null : eyes.writeHand(archive, entities, world, RATE, steps);
+        String dust = effects == null ? null : effects.write(archive, RATE, steps, (total - 1) * steps + 1, notes);
+        if (effects != null) entities.unsupported.addAll(effects.unsupported);
         Result r = new Result(archive.save(output));
         if (!r.file.equals(output)) r.warnings.add(output.getName() + " is in use by another program, so this export was saved as " + r.file.getName() + ".");
         for (String f : mesher.failures()) r.warnings.add("A block could not be exported: " + f);
@@ -377,7 +405,7 @@ public final class TimelineExporter {
         section(log, "PLEASE CHECK", r.warnings, "Nothing went wrong.");
         section(log, "LEFT OUT: found in this recording, but cannot be exported", out, "Nothing.");
         section(log, "NEVER EXPORTED by this version", Arrays.asList("name tags and the health number under them",
-                hand != null ? "water, fire and pumpkins over the whole first-person view" : "the first-person arm and held item of a spectated player", "particles, block-breaking cracks, sky, clouds, fog",
+                hand != null ? "water, fire and pumpkins over the whole first-person view" : "the first-person arm and held item of a spectated player", (effects == null ? "particles, " : "") + "block-breaking cracks, sky, clouds, fog",
                 "lightning's flash on the world, changes in the time of day, sounds"), "");
         List<String> details = new ArrayList<String>(Arrays.asList(
                 total + " samples at " + RATE + " per second, " + archive.betweenPoses + " part poses between them"
@@ -392,6 +420,7 @@ public final class TimelineExporter {
         if (eyes != null && eyes.poses() > 0) details.add("first-person camera: " + eyes.name() + ", " + eyes.poses() + " poses, captured in "
                 + eyes.nanos / 1000000 + " ms");
         if (hand != null) details.add(hand);
+        if (effects != null) details.add(dust == null ? "particles: none within " + particles + " blocks" : dust);
         section(log, "DETAILS", details, "");
         for (String line : log) if (!line.isEmpty()) ReplayExportMod.LOGGER.info(line);
         try {

@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.replayexport189.ReplayExportMod;
 import com.replayexport189.capture.FirstPersonCapture;
+import com.replayexport189.capture.ParticleReference;
 import com.replaymod.core.ReplayMod;
 import com.replaymod.core.events.KeyBindingEventCallback;
 import com.replaymod.render.hooks.ForceChunkLoadingHook;
@@ -140,6 +141,12 @@ public final class AutoExport {
             ReplayExportMod.LOGGER.info("UI test: first in the list is " + dialog.player().label());
         } else if (uiTick == 147 && config.has("pov")) {
             shot("ui_first_person");
+            if (config.has("particles")) {
+                ExportScreen dialog = (ExportScreen) mc.currentScreen;
+                for (int i = 0; i < 6 && !dialog.button(ExportScreen.PARTICLES).displayString.contains(" " + config.get("particles").getAsInt() + " "); i++)
+                    click(dialog.button(ExportScreen.PARTICLES));
+                ReplayExportMod.LOGGER.info("UI test: " + dialog.button(ExportScreen.PARTICLES).displayString);
+            }
             if (config.has("uiWithoutItems")) click(((ExportScreen) mc.currentScreen).button(ExportScreen.ITEMS));
         } else if (uiTick == 150) {
             shot("ui_20");
@@ -271,6 +278,10 @@ public final class AutoExport {
         if (config.has("pov")) exporter.firstPerson = player(handler, config.get("pov").getAsString()).id;
         exporter.arms = config.has("arms") && config.get("arms").getAsBoolean();
         exporter.items = config.has("items") && config.get("items").getAsBoolean();
+        if (config.has("particles")) exporter.particles = config.get("particles").getAsInt();
+        if (config.has("particleSetting")) mc.gameSettings.particleSetting = config.get("particleSetting").getAsInt();
+        final int every = config.has("particleReference") ? config.get("particleReference").getAsInt() : 0;
+        final ParticleReference[] game = {null};
         final Set<Integer> shots = new HashSet<Integer>();
         if (config.has("screenshots")) {
             for (JsonElement e : config.getAsJsonArray("screenshots")) shots.add(e.getAsInt());
@@ -281,16 +292,31 @@ public final class AutoExport {
             @Override
             public void onSample(int sample, float partial) throws Exception {
                 if (reference != null) {
-                    if (sample == 0) draw(partial, true); // ReplayMod starts the arm's sway anew the first time it draws a player's hand
+                    if (sample == 0) draw(partial, true, 3); // ReplayMod starts the arm's sway anew the first time it draws a player's hand
                     reference.append(sample);
                     for (double[] box : FirstPersonCapture.reference(mc, exporter.entities, partial))
                         for (double v : box) reference.append(' ').append(v);
                     reference.append('\n');
                 }
+                if (every > 0 && sample % every == 0) {
+                    if (game[0] == null) game[0] = new ParticleReference(exporter.effects, new File(out.getPath() + ".particles.gz"));
+                    final float p = partial;
+                    game[0].sample(sample, partial, exporter.origin, exporter.entities.lightmap, new Runnable() {
+                        @Override
+                        public void run() {
+                            draw(p, false, 1);
+                        }
+                    }, sample % (every * 5) == 0);
+                }
                 if (shots.contains(sample)) screenshot(out, sample, partial, reference != null);
             }
         };
         exporter.run();
+        if (game[0] != null) {
+            game[0].close();
+            ReplayExportMod.LOGGER.info("Particle pictures: " + game[0].compared + " compared, " + game[0].covered + " pixels with particles, largest difference "
+                    + game[0].worst + " of 255, pixels over 0 1 2 3 4 5 6 7: " + java.util.Arrays.toString(game[0].different));
+        }
         if (reference != null) java.nio.file.Files.write(new File(out.getPath() + ".hand.txt").toPath(), reference.toString().getBytes("UTF-8"));
     }
 
@@ -301,19 +327,19 @@ public final class AutoExport {
     }
 
     private void screenshot(File out, int sample, float partial, boolean hand) {
-        draw(partial, hand);
+        draw(partial, hand, 3); // chunk visibility lags one frame behind the camera
         ScreenShotHelper.saveScreenshot(out.getParentFile(), "ingame_" + sample + ".png",
                 mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
     }
 
-    private void draw(float partial, boolean hand) {
+    private void draw(float partial, boolean hand, int frames) {
         if (hand) {
             mc.gameSettings.hideGUI = false;
             mc.objectMouseOver = null; // no frame around a block
         }
         ForceChunkLoadingHook hook = new ForceChunkLoadingHook(mc.renderGlobal);
         try {
-            for (int i = 0; i < 3; i++) { // chunk visibility lags one frame behind the camera
+            for (int i = 0; i < frames; i++) {
                 mc.getFramebuffer().bindFramebuffer(true);
                 mc.entityRenderer.renderWorld(partial, 0);
             }

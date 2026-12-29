@@ -1,6 +1,7 @@
 package com.replayexport189.replaymod;
 
 import com.replayexport189.ReplayExportMod;
+import com.replayexport189.capture.ParticleCapture;
 import com.replayexport189.format.ReplayArchive;
 import com.replaymod.core.ReplayMod;
 import com.replaymod.replay.ReplayHandler;
@@ -22,7 +23,7 @@ import java.util.List;
 
 /** Asks for a file name and the options, then exports the current ReplayMod camera path. */
 public final class ExportScreen extends GuiScreen {
-    static final int EXPORT = 0, CANCEL = 1, SHADING = 2, MOTION = 3, FOLDER = 4, FIRST_PERSON = 5, ARMS = 6, ITEMS = 7;
+    static final int EXPORT = 0, CANCEL = 1, SHADING = 2, MOTION = 3, FOLDER = 4, FIRST_PERSON = 5, ARMS = 6, ITEMS = 7, PARTICLES = 8;
     private static final int GREY = 0xA0A0A0, RED = 0xFF7070;
 
     private final ReplayHandler handler;
@@ -75,6 +76,7 @@ public final class ExportScreen extends GuiScreen {
         buttonList.add(new GuiButton(FIRST_PERSON, x, top + 133, 148, 20, ""));
         buttonList.add(new GuiButton(ARMS, x + 152, top + 133, 72, 20, ""));
         buttonList.add(new GuiButton(ITEMS, x + 228, top + 133, 72, 20, ""));
+        buttonList.add(new GuiButton(PARTICLES, x + 176, top + 52, 124, 20, ""));
         labels();
     }
 
@@ -94,6 +96,7 @@ public final class ExportScreen extends GuiScreen {
     private void labels() {
         buttonList.get(SHADING).displayString = "Shading: " + (settings.shaded ? "as in Minecraft" : "none");
         buttonList.get(MOTION).displayString = "Motion: " + (settings.smooth ? "60 poses/second" : "20 poses/second");
+        buttonList.get(PARTICLES).displayString = "Particles: " + (settings.particles == 0 ? "off" : settings.particles + " blocks");
         buttonList.get(FIRST_PERSON).displayString = player == null ? "First person: off"
                 : fontRendererObj.trimStringToWidth("View: " + player.name, 140);
         buttonList.get(ARMS).displayString = "Arms: " + (settings.arms ? "on" : "off");
@@ -121,7 +124,7 @@ public final class ExportScreen extends GuiScreen {
         drawCenteredString(fontRendererObj, pathInfo(), width / 2, top + 14, GREY);
         drawString(fontRendererObj, "File name", x, top + 36, GREY);
         drawString(fontRendererObj, "World area", x, top + 58, GREY);
-        drawString(fontRendererObj, "chunks around the camera (0-" + ExportSettings.MAX_RADIUS + ")", x + 98, top + 58, GREY);
+        drawString(fontRendererObj, "chunks (0-" + ExportSettings.MAX_RADIUS + ")", x + 98, top + 58, GREY);
         name.drawTextBox();
         radius.drawTextBox();
         drawString(fontRendererObj, settings.shaded ? "The game's own light. Blender needs no lamps."
@@ -200,6 +203,7 @@ public final class ExportScreen extends GuiScreen {
         if (button.id == FOLDER) open(folder);
         if (button.id == ARMS) settings.arms = !settings.arms;
         if (button.id == ITEMS) settings.items = !settings.items;
+        if (button.id == PARTICLES) settings.particles = settings.particles == 0 ? ParticleCapture.NEAR : settings.particles == ParticleCapture.NEAR ? ParticleCapture.WIDE : 0;
         if (button.id == FIRST_PERSON) mc.displayGuiScreen(new PlayerScreen(this, players()));
         if (button.id == EXPORT) export();
         labels();
@@ -258,6 +262,7 @@ public final class ExportScreen extends GuiScreen {
                     exporter.firstPerson = player == null ? null : player.id;
                     exporter.arms = settings.arms;
                     exporter.items = settings.items;
+                    exporter.particles = settings.particles;
                     result = done(exporter.run());
                 } catch (ProgressScreen.Cancelled e) {
                     ReplayExportMod.LOGGER.info("Export cancelled");

@@ -3,6 +3,7 @@
 .gradle/
 build/
 run/
+logs/
 release/
 __pycache__/
 

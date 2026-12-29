@@ -68,6 +68,11 @@ public final class FirstPersonCapture {
         return null;
     }
 
+    /** @return the player at this moment, or null */
+    EntityPlayer player(Minecraft mc) {
+        return find(mc);
+    }
+
     private void lookThrough(Minecraft mc, EntityPlayer p, Look look) throws Exception {
         long started = System.nanoTime();
         Object view = VIEW.get(mc); // not setRenderViewEntity, which also reloads the spectator shaders

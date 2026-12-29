@@ -108,6 +108,24 @@ public final class ReplayArchive {
         if (files.put(name, data.length < COMPRESS_ABOVE ? data : gzip(data)) != null) throw new IllegalStateException("Duplicate file " + name);
     }
 
+    /** For large files that should never be in memory uncompressed. The file counts once the stream is closed. */
+    public OutputStream open(final String name) throws IOException {
+        report("Building the scene", -1);
+        if (files.containsKey(name)) throw new IllegalStateException("Duplicate file " + name);
+        final ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        return new GZIPOutputStream(packed, 1 << 16) {
+            {
+                def.setLevel(Deflater.BEST_SPEED);
+            }
+
+            @Override
+            public void close() throws IOException {
+                super.close();
+                files.put(name, packed.toByteArray());
+            }
+        };
+    }
+
     /** Lists an optional section and its own version in extras.json. Readers that do not know the file ignore it. */
     public void putExtra(String section, int version) {
         extras.addProperty(section, version);

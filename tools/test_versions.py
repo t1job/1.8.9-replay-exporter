@@ -1,9 +1,10 @@
 """Old and new files with the old and the new helper must give the same scene, apart from the first-person camera, arms and items.
 
 blender --background --python-exit-code 3 --python tools/test_versions.py -- old_helper.py old.replay new.replay
-old_helper.py: setup_replay_camera.py of a release. The two files hold the same camera path; new.replay has a first-person camera too.
+old_helper.py: setup_replay_camera.py of a release. The two files hold the same camera path; new.replay may also have a first-person camera and particles.
+With particles, items that are picked up fly on for a moment: only those may differ, and they are listed.
 """
-import hashlib, importlib.util, os, sys
+import hashlib, importlib.util, json, os, sys, zipfile
 import addon_utils, bpy
 import numpy as np
 
@@ -38,11 +39,23 @@ def scene(h, file):
     return res, extra, remarks
 
 
+def extras(f):
+    z = zipfile.ZipFile(f); return json.loads(z.read('extras.json')) if 'extras.json' in z.namelist() else {}
+
+
+def longer(old, new):
+    """dropped items whose track in new has more poses than in old"""
+    old, new = zipfile.ZipFile(old), zipfile.ZipFile(new); names = set(old.namelist()) & set(new.namelist())
+    return tuple(n.split('/')[-1][:-5] for n in names if n.endswith('.anim') and 'Item_' in n and len(new.read(n)) > len(old.read(n)))
+
+
+picked = longer(old_file, new_file) if 'particles' in extras(new_file) else ()
 bad = 0; base = None
 for hname, h in (('1.0.0 helper', helper(os.path.abspath(old_helper))), ('new helper', helper(os.path.join(here, 'blender', 'setup_replay_camera.py')))):
     for fname, f in (('1.0.0 file', old_file), ('new file', new_file)):
         got, extra, remarks = scene(h, f); base = base or got
-        differ = [k for k in base.keys() | got.keys() if base.get(k) != got.get(k)]; want = hname[0] == 'n' and fname[0] == 'n'
+        differ = [k for k in base.keys() | got.keys() if base.get(k) != got.get(k)]; want = hname[0] == 'n' and fname[0] == 'n' and 'firstPerson' in extras(f)
+        flying = [k for k in differ if fname[0] == 'n' and k.startswith(picked)] if picked else []; differ = [k for k in differ if k not in flying]
         ok = not differ and ('First-Person Camera' in extra if want else not extra); bad += not ok
-        print('PASS' if ok else 'FAIL', hname, 'with', fname, '|', len(got) - 1, 'objects and materials, different:', differ[:3], '| added:', extra, '| remarks:', remarks, flush=True)
+        print('PASS' if ok else 'FAIL', hname, 'with', fname, '|', len(got) - 1, 'objects and materials, different:', differ[:3], '| of picked-up items:', sorted(flying), '| added:', extra, '| remarks:', remarks, flush=True)
 print('SUMMARY', 'ALL PASSED' if not bad else 'FAILED'); sys.exit(2 if bad else 0)

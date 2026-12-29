@@ -275,6 +275,11 @@ final class WorldTextures {
         if (!materials.isEmpty()) archive.putMaterials(MTL, materials.values());
     }
 
+    /** Something outside the world uses the block picture too. */
+    void needAtlas() {
+        usedByEntities = true;
+    }
+
     int animatedCount() {
         return sheets.size();
     }

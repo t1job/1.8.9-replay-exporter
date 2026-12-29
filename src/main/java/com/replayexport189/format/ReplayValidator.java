@@ -65,13 +65,29 @@ public final class ReplayValidator {
         }
         if (zip.getEntry("extras.json") != null && json("extras.json").has("hand")) {
             check(json("extras.json").has("firstPerson"), "first-person hand without a camera");
-            Set<String> files = new HashSet<String>();
-            for (java.util.Enumeration<? extends ZipEntry> e = zip.entries(); e.hasMoreElements(); ) files.add(e.nextElement().getName());
+            Set<String> files = files();
             JsonObject hand = json(HandFile.JSON);
             String problem = HandFile.problem(hand, bytes(HandFile.DATA), files);
             check(problem == null, "first-person hand: " + problem);
             check(hand.get("poses").getAsInt() == json(FirstPersonFile.JSON).get("poses").getAsInt(), "first-person hand and camera differ in length");
         }
+        if (zip.getEntry("extras.json") != null && json("extras.json").has("particles")) {
+            ZipEntry data = zip.getEntry(ParticleFile.DATA);
+            check(data != null, "missing file " + ParticleFile.DATA);
+            InputStream in = zip.getInputStream(data);
+            try {
+                String problem = ParticleFile.problem(json(ParticleFile.JSON), in, files());
+                check(problem == null, "particles: " + problem);
+            } finally {
+                in.close();
+            }
+        }
+    }
+
+    private Set<String> files() {
+        Set<String> files = new HashSet<String>();
+        for (java.util.Enumeration<? extends ZipEntry> e = zip.entries(); e.hasMoreElements(); ) files.add(e.nextElement().getName());
+        return files;
     }
 
     private void firstPerson(Set<String> entities) throws IOException {

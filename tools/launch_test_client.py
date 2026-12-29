@@ -81,8 +81,13 @@ def main():
     for f in mods.glob('*.jar'):
         f.unlink()
     jars = [j for j in (ROOT / 'build/libs').glob('replayexport-*.jar') if 'sources' not in j.name and 'dev' not in j.name]
+    if os.environ.get('MOD_JAR'): jars = [pathlib.Path(os.environ['MOD_JAR'])]   # another build, such as a release
     for j in jars + list((ROOT / 'libs').glob('replaymod-*.jar')):
         shutil.copy2(j, mods)
+    if os.environ.get('WITHOUT_CORE'):   # the mod as if Forge had not loaded its core plugin
+        for j in mods.glob('replayexport-*.jar'):
+            with zipfile.ZipFile(j) as z: files = [(i, z.read(i)) for i in z.infolist() if i.filename != 'META-INF/MANIFEST.MF']
+            with zipfile.ZipFile(j, 'w', zipfile.ZIP_DEFLATED) as z: [z.writestr(i, d) for i, d in files]
     opt = GAME / 'options.txt'
     if not opt.exists():
         opt.write_text('soundCategory_master:0.0\npauseOnLostFocus:false\nrenderDistance:12\nsnooperEnabled:false\nenableVsync:false\nmaxFps:260\n')
