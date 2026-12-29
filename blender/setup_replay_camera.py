@@ -5,13 +5,14 @@ The official add-on (World Export 1.5.1) imports the world, the players and the 
 - the poses captured between two samples, so motion has 60 poses per second instead of 20
 - a second camera with what one player saw, if the file was exported with a first-person camera, and on it that player's own
   arms and held items as separate objects
+- the particles, if the file was exported with them: one object per type, each point of it is one particle
 - the light, shading, hurt flash and shadows of the game ("Minecraft look"; turn it off to light the scene yourself)
 It works beside the add-on and does not change it.
 
 Install: Edit > Preferences > Add-ons > Install from Disk, and pick the helper's .zip (or this file). Then use
     File > Import > Minecraft 1.8.9 Replay, ready to render     does everything in one step
     File > Import > Set Up Imported Minecraft 1.8.9 Replay      if you already imported the file with the add-on
-To switch between the two cameras, cut from one to the other, or change the arms: 3D view > sidebar (N) > Replay.
+To switch between the two cameras, cut from one to the other, or change the arms or the particles: 3D view > sidebar (N) > Replay.
 Without installing: import with the add-on, open this file in the Text Editor, press Run Script, pick the same file.
 From a script: import this module and call setup(path).
 """
@@ -484,6 +485,7 @@ def read_replay(path):
                               for line in z.read(f).decode().splitlines() if line.startswith("newmtl ")},
                 "first": read_first_person(z, files),
                 "hand": read_hand(z, files),
+                "particles": read_particles(z, files),
             }
             fov = r["info"]["verticalFovDegrees"]
             if not fov or r["between"] and r["info"]["betweenSteps"] < 2:
@@ -667,16 +669,18 @@ def first_person(first, collection, third, frame, smooth):
 HAND_REACH = 0.17  # blocks: nothing solid is nearer to a player's eyes than 0.18. Much smaller would make 32-bit positions too coarse
 
 
-def _picture(name, png):
-    """A picture stored in the .blend."""
+def _picture(name, png, exact=False):
+    """A picture stored in the .blend. exact: shaders get the numbers of the file, not light."""
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "picture.png")
         with open(path, "wb") as f:
             f.write(png)
         image = bpy.data.images.load(path)
         image.name = name
+        if exact:
+            image.colorspace_settings.name, image.alpha_mode = "Non-Color", "CHANNEL_PACKED"
         image.pack()
-    image.filepath = image.filepath_raw = ""
+    image.filepath_raw = ""  # the other name for it would make Blender look for the file again
     return image
 
 
@@ -997,6 +1001,354 @@ def set_arm_skin(cam, path=None, model="AUTO"):
     return fits
 
 
+# ---- particles ----
+
+PARTICLES = "replay189_particles"  # on the Empty that all particles of one import hang on
+GROUPS = {"BLOCKS": "Blocks", "COMBAT": "Combat", "FIRE": "Fire and smoke", "BLASTS": "Explosions and fireworks",
+          "LIQUID": "Water and lava", "MAGIC": "Magic and potions", "OTHER": "Other"}
+KINDS = {  # Minecraft 1.8.9's own names: where they belong, and what to call them
+    "blockcrack": ("BLOCKS", "Block pieces"), "blockdust": ("BLOCKS", "Landing dust"), "barrier": ("BLOCKS", "Barrier"),
+    "crit": ("COMBAT", "Critical hit"), "magicCrit": ("COMBAT", "Magic critical hit"),
+    "smoke": ("FIRE", "Smoke"), "largesmoke": ("FIRE", "Large smoke"), "flame": ("FIRE", "Flame"), "lava": ("FIRE", "Lava sparks"),
+    "explode": ("BLASTS", "Explosion puff"), "largeexplode": ("BLASTS", "Large explosion"), "hugeexplosion": ("BLASTS", "Huge explosion"),
+    "fireworksSpark": ("BLASTS", "Firework spark"), "fireworksFlash": ("BLASTS", "Firework flash"),
+    "bubble": ("LIQUID", "Bubble"), "splash": ("LIQUID", "Splash"), "wake": ("LIQUID", "Fishing wake"), "suspended": ("LIQUID", "Floating in water"),
+    "droplet": ("LIQUID", "Rain drop"), "dripWater": ("LIQUID", "Dripping water"), "dripLava": ("LIQUID", "Dripping lava"),
+    "spell": ("MAGIC", "Splash potion"), "instantSpell": ("MAGIC", "Instant potion"), "mobSpell": ("MAGIC", "Potion effect"),
+    "mobSpellAmbient": ("MAGIC", "Potion effect, faint"), "witchMagic": ("MAGIC", "Witch magic"), "portal": ("MAGIC", "Portal"),
+    "enchantmenttable": ("MAGIC", "Enchanting letters"),
+    "angryVillager": ("OTHER", "Angry villager"), "happyVillager": ("OTHER", "Happy villager"), "heart": ("OTHER", "Heart"), "note": ("OTHER", "Note"),
+    "cloud": ("OTHER", "Cloud"), "reddust": ("OTHER", "Redstone"), "snowballpoof": ("OTHER", "Snowball"), "snowshovel": ("OTHER", "Snow"),
+    "slime": ("OTHER", "Slime"), "iconcrack": ("OTHER", "Item pieces"), "footstep": ("OTHER", "Footstep"), "townaura": ("OTHER", "Mycelium spores"),
+    "depthsuspend": ("OTHER", "Void fog"),
+}
+STACK = 3e-5  # how much nearer to the camera each of several particles at the same place is, as a share of its distance
+BACKGROUNDS = 0.15, 0.65  # display values behind a half see-through particle for which its colour is exactly the game's
+
+
+def read_particles(z, files):
+    """The optional particles, see docs/Blender.md: tables of pictures, particles, and what each particle looked like at every step."""
+    version = json.loads(z.read("extras.json")).get("particles") if "extras.json" in files else None
+    if version is None:
+        return None
+    if version != 1:
+        return {"newer": True}
+    p, raw = json.loads(z.read("particles.json")), np.frombuffer(z.read("particles.bin"), np.uint8)
+    counts, at = [p[k] for k in ("sprites", "particles", "rows")], 0
+    if min(counts) < 1 or len(raw) != 4 * (5 * counts[0] + 9 * counts[1] + 7 * counts[2]):
+        raise ValueError("particles have the wrong length")
+    tables = []
+    for count, columns in zip(counts, ("i4 f4 f4 f4 f4", "i4 i4 i4 i4 i4 i4 f4 f4 f4", "f4 f4 f4 f4 u4 u4 i4")):
+        tables.append([])
+        for kind in columns.split():  # each column: first all highest bytes, then all second ones and so on
+            planes = raw[at:at + 4 * count].reshape(4, count); at += 4 * count
+            tables[-1].append(planes.T.copy().view(">" + kind).ravel().astype(kind))
+    p["sprite"], p["particle"], p["row"] = tables
+    (texture, *rect), (kind, first, rows, _, _, near, *_), (*place, size, _, _, sprite) = tables
+    p["png"] = [z.read(t) for t in p["textures"]]
+    p["types"] = [(str(t["name"]), bool(t["flat"])) for t in p["types"]]
+    inside = lambda v, end: v.min() >= 0 and v.max() < end
+    if not all(png.startswith(b"\x89PNG") and png[16:24] > bytes(8) for png in p["png"]):  # width and height
+        raise ValueError("particles have a broken picture")
+    if (p["poses"] < 1 or p["distance"] < 1 or p["samplesPerSecond"] < 1 or p["betweenSteps"] < 1 or not inside(texture, len(p["png"])) or not inside(kind, len(p["types"]))
+            or not inside(sprite, counts[0]) or not inside(near, 4) or first.min() < 0 or rows.min() < 1 or (first.astype(int) + rows).max() > p["poses"]
+            or rows.sum(dtype=int) != counts[2] or not all(np.isfinite(v).all() for v in rect + place + [size]) or size.min() < 0
+            or min(v.min() for v in rect) < -0.001 or max(v.max() for v in rect) > 1.001):
+        raise ValueError("particles have impossible values")
+    return p
+
+
+def _solid(image, rect):
+    """For each picture on this texture: is every pixel of it either there or not?"""
+    w, h = image.size
+    pixels = np.empty(w * h * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    alpha = pixels.reshape(h, w, 4)[::-1, :, 3]
+    partly = np.zeros((h + 1, w + 1), int)
+    partly[1:, 1:] = ((alpha > 0.002) & (alpha < 0.998)).cumsum(0).cumsum(1)
+    left, right = np.sort([rect[0], rect[2]], 0) * w
+    top, bottom = np.sort([rect[1], rect[3]], 0) * h
+    a, b = (np.clip(np.floor(v + 1e-3).astype(int), 0, end) for v, end in ((left, w), (top, h)))
+    c, d = (np.clip(np.ceil(v - 1e-3).astype(int), 0, end) for v, end in ((right, w), (bottom, h)))
+    return partly[d, c] - partly[b, c] - partly[d, a] + partly[b, a] == 0
+
+
+def _particle_material(name, image, solid, look):
+    """The game multiplies picture, colour and light as display values and shows the result as it is."""
+    mat = bpy.data.materials.new(name)
+    mat[MARK] = "PARTICLE"
+    mat.use_nodes = True
+    tree = mat.node_tree
+    tree.nodes.clear()
+    n = _Nodes(tree)
+    own = lambda key: n.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name=key)
+    texture = n.new("ShaderNodeTexImage", image=image, interpolation="Closest", extension="EXTEND")
+    n.feed(texture.inputs[0], own("UVMap").outputs["Vector"])
+    color = [n.math("MULTIPLY", c, t) for c, t in zip(n.split(texture.outputs["Color"]), n.split(own("mc_tint").outputs["Color"]))]
+    alpha = n.math("MULTIPLY", texture.outputs["Alpha"], own("mc_alpha").outputs["Fac"])
+    output, both, clear = n.new("ShaderNodeOutputMaterial"), n.new("ShaderNodeCombineColor"), n.new("ShaderNodeBsdfTransparent")
+    if not solid:
+        mat.surface_render_method = "BLENDED"
+    if not look:  # for the user's own lamps
+        shader = n.new("ShaderNodeBsdfPrincipled")
+        shader.inputs["Roughness"].default_value = 1
+        shader.inputs["Specular IOR Level"].default_value = 0
+        for i, c in enumerate(color):
+            n.feed(both.inputs[i], n.linear(c))
+        n.feed(shader.inputs["Base Color"], both.outputs[0])
+        n.feed(shader.inputs["Alpha"], alpha)
+        n.feed(output.inputs["Surface"], shader.outputs[0])
+        return mat
+    glow = n.new("ShaderNodeEmission")
+    n.feed(glow.inputs["Color"], both.outputs[0])
+    if solid:
+        mix = n.new("ShaderNodeMixShader")
+        for i, c in enumerate(color):
+            n.feed(both.inputs[i], n.linear(c))
+        n.feed(mix.inputs[0], alpha)
+        n.feed(mix.inputs[1], clear.outputs[0])
+        n.feed(mix.inputs[2], glow.outputs[0])
+    else:
+        # The game mixes display values, Blender mixes light. Let through and add as much as is right for a dark and a bright background
+        mix, through = n.new("ShaderNodeAddShader"), n.new("ShaderNodeCombineColor")
+        rest, (dark, bright) = n.math("SUBTRACT", 1.0, alpha), BACKGROUNDS
+        for i, c in enumerate(color):
+            c = n.math("MULTIPLY", c, alpha)
+            low, high = (n.linear(n.math("ADD", c, n.math("MULTIPLY", rest, b))) for b in (dark, bright))
+            t = n.math("DIVIDE", n.math("SUBTRACT", high, low), _linear(bright) - _linear(dark), clamp=True)
+            n.feed(through.inputs[i], t)
+            n.feed(both.inputs[i], n.math("MAXIMUM", n.math("SUBTRACT", low, n.math("MULTIPLY", t, _linear(dark))), 0.0))
+        n.feed(clear.inputs["Color"], through.outputs[0])
+        n.feed(mix.inputs[0], glow.outputs[0])
+        n.feed(mix.inputs[1], clear.outputs[0])
+    n.feed(output.inputs["Surface"], mix.outputs[0])
+    mat.cycles.emission_sampling = "NONE"
+    return mat
+
+
+class _Fields(_Nodes):
+    """The same for geometry nodes."""
+
+    def do(self, kind, *values, out=0, **settings):
+        n = self.new(kind, **settings)
+        for socket, v in zip([s for s in n.inputs if s.enabled], values):
+            if v is not None:
+                self.feed(socket, v)
+        return [s for s in n.outputs if s.enabled][out]
+
+    def named(self, name, kind="FLOAT"):
+        return self.do("GeometryNodeInputNamedAttribute", name, data_type=kind)
+
+    def store(self, geometry, name, kind, value, domain="POINT"):
+        return self.do("GeometryNodeStoreNamedAttribute", geometry, None, name, value, data_type=kind, domain=domain)
+
+    def sample(self, geometry, value, index, kind="FLOAT"):
+        return self.do("GeometryNodeSampleIndex", geometry, value, index, data_type=kind)
+
+    def whole(self, op, a, b):
+        return self.do("FunctionNodeIntegerMath", a, b, operation=op)
+
+    def vector(self, op, a, b=None):
+        return self.do("ShaderNodeVectorMath", a, b, operation=op)
+
+    def between(self, f, a, b, kind="FLOAT"):
+        return self.do("ShaderNodeMix", f, a, b, data_type=kind)
+
+    def follow(self, owner, prop):
+        """A number that follows a custom property."""
+        node = self.new("ShaderNodeValue", label=prop)
+        driver = node.outputs[0].driver_add("default_value").driver
+        driver.type = "SCRIPTED"
+        v = driver.variables.new()
+        v.name, v.type = "value", "SINGLE_PROP"
+        v.targets[0].id, v.targets[0].data_path = owner, f'["{prop}"]'
+        driver.expression = "value"
+        return node.outputs[0]
+
+
+def _particle_tree(root, tracks, pictures, materials, rate, number):
+    """Shows the particles that exist at the moment: finds their place and look in the tracks and puts a square there that faces
+    the scene's camera, turned like the game does. All particle objects of an import share it. Works without this helper."""
+    tree = bpy.data.node_groups.new("Replay Particles", "GeometryNodeTree")
+    add = lambda *a, **k: tree.interface.new_socket(*a, **k)
+    add("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    add("Show", in_out="INPUT", socket_type="NodeSocketBool").default_value = True
+    for name, most, text in (("Opacity", 1, "1 is as in the game"), ("Size", 10, "1 is as in the game")):
+        s = add(name, in_out="INPUT", socket_type="NodeSocketFloat", description=text)
+        s.default_value, s.min_value, s.max_value = 1, 0, most
+    add("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    n = _Fields(tree)
+    source, sink = n.new("NodeGroupInput"), n.new("NodeGroupOutput")
+    points, show, opacity, scale = source.outputs[:4]
+    tracks, pictures = (n.do("GeometryNodeObjectInfo", o, out=4, transform_space="ORIGINAL") for o in (tracks, pictures))
+    start, count, near = (n.named(k, "INT") for k in ("start", "count", "near"))
+
+    # Which ones exist now, and at which step of their life they are
+    age = n.math("SUBTRACT", n.math("SUBTRACT", n.follow(root, "time"), n.math("MULTIPLY", n.named("delay"), rate)), n.named("first", "INT"))
+    step = n.math("FLOOR", n.math("ADD", age, 0.01))  # keyframes are not perfectly exact
+    first = n.new("ShaderNodeValue", label="first-person camera in use")
+    driver = first.outputs[0].driver_add("default_value").driver
+    driver.type = "SCRIPTED"
+    camera = driver.variables.new()
+    camera.name, camera.type = "camera", "CONTEXT_PROP"
+    camera.targets[0].context_property = "ACTIVE_SCENE"
+    camera.targets[0].data_path = f'camera["{FIRST}"]'
+    camera.targets[0].use_fallback_value, camera.targets[0].fallback_value = True, 0
+    driver.expression = f"camera == {number}"
+    game = n.pick(first.outputs[0], n.math("MODULO", near, 2.0), n.math("GREATER_THAN", near, 1.5))
+    exists = n.math("MULTIPLY", n.math("GREATER_THAN", step, -0.5), n.math("LESS_THAN", step, count))
+    exists = n.math("MULTIPLY", exists, n.math("MAXIMUM", game, n.follow(root, "all")))
+    exists = n.math("MULTIPLY", exists, n.math("MULTIPLY", n.follow(root, "show"), show))
+    points = n.do("GeometryNodeSeparateGeometry", points, n.math("GREATER_THAN", exists, 0.5), domain="POINT")
+
+    # Between two steps everything changes evenly
+    row = n.whole("ADD", start, step)
+    after = n.whole("ADD", start, n.whole("MINIMUM", n.whole("ADD", step, 1), n.whole("SUBTRACT", count, 1)))
+    sizes = [n.sample(tracks, n.named("size"), i) for i in (row, after)]
+    part = n.math("SUBTRACT", age, step)
+    part = n.math("MULTIPLY", part, n.math("GREATER_THAN", part, 0.01))
+    part = n.math("MULTIPLY", part, n.math("MULTIPLY", n.math("GREATER_THAN", sizes[0], 0.0), n.math("GREATER_THAN", sizes[1], 0.0)))
+    here = n.do("GeometryNodeInputPosition")
+    places = [n.sample(tracks, here, i, "FLOAT_VECTOR") for i in (row, after, start)]
+    place = n.vector("ADD", n.between(part, *places[:2], "VECTOR"), n.vector("SUBTRACT", here, places[2]))  # a moved point moves its whole track
+    tint = n.between(part, *(n.sample(tracks, n.named("tint", "FLOAT_VECTOR"), i, "FLOAT_VECTOR") for i in (row, after)), "VECTOR")
+    alpha = n.between(part, *(n.sample(tracks, n.named("alpha"), i) for i in (row, after)))
+    alpha = n.math("MULTIPLY", n.math("MULTIPLY", alpha, n.named("opacity")), n.math("MULTIPLY", opacity, n.follow(root, "opacity")))
+    sprite = n.sample(tracks, n.named("sprite", "INT"), row, "INT")
+    low, high = (n.sample(pictures, n.named(k, "FLOAT_VECTOR"), sprite, "FLOAT_VECTOR") for k in ("low", "high"))
+    n_low, n_high = (n.do("ShaderNodeSeparateXYZ", v, out=2) for v in (low, high))  # texture; whether it is solid
+    see_through = n.math("SUBTRACT", 1.0, n.math("MULTIPLY", n_high, n.math("GREATER_THAN", alpha, 0.9999)))
+    size = n.math("MULTIPLY", n.math("MULTIPLY", n.between(part, *sizes), n.named("scale")), scale)
+    speed = n.new("ShaderNodeVectorMath", operation="SCALE")
+    n.feed(speed.inputs[0], n.vector("SUBTRACT", *places[1::-1]))
+    speed.inputs["Scale"].default_value = rate
+    # One node writes one value, and writing must not disturb what the next one reads. The place comes last
+    for name, kind, value in (("mc_age", "FLOAT", age), ("mc_size", "FLOAT", size), ("mc_tint", "FLOAT_VECTOR", tint), ("mc_alpha", "FLOAT", alpha), ("mc_low", "FLOAT_VECTOR", low),
+                              ("mc_high", "FLOAT_VECTOR", high), ("velocity", "FLOAT_VECTOR", speed.outputs[0]),
+                              ("mc_material", "INT", n.math("ADD", n.math("MULTIPLY", n_low, 2.0), see_through))):
+        points = n.store(points, name, kind, value)
+    # Upright squares, even if the camera is rolled
+    eye = n.new("GeometryNodeObjectInfo", transform_space="RELATIVE")
+    n.feed(eye.inputs[0], n.do("GeometryNodeInputActiveCamera"))
+    look = eye.outputs["Rotation"]
+    back = n.do("FunctionNodeRotateVector", (0, 0, 1), look)
+    side = n.vector("CROSS_PRODUCT", (0, 0, 1), back)
+    length = n.new("ShaderNodeVectorMath", operation="LENGTH")
+    n.feed(length.inputs[0], side)
+    side = n.do("GeometryNodeSwitch", n.math("LESS_THAN", length.outputs["Value"], 1e-4), side, n.do("FunctionNodeRotateVector", (1, 0, 0), look), input_type="VECTOR")
+
+    # Some are made at exactly the same place. For their first game tick each lies a hair in front of the one before, as they are drawn
+    away = n.new("ShaderNodeVectorMath", operation="DISTANCE")
+    n.feed(away.inputs[0], here)
+    n.feed(away.inputs[1], eye.outputs["Location"])
+    lift = n.new("ShaderNodeVectorMath", operation="SCALE")
+    n.feed(lift.inputs[0], back)
+    n.feed(lift.inputs["Scale"], n.math("MULTIPLY", n.math("MULTIPLY", n.named("stack", "INT"), n.math("LESS_THAN", n.named("mc_age"), rate / 20 - 0.01)),
+                                        n.math("MULTIPLY", away.outputs["Value"], STACK)))
+    points = n.do("GeometryNodeSetPosition", points, None, n.vector("ADD", place, lift.outputs[0]))
+    turn = n.do("FunctionNodeAxesToRotation", back, side, primary_axis="Z", secondary_axis="X")
+    turn = n.do("GeometryNodeSwitch", n.named("flat", "INT"), turn, None, input_type="ROTATION")
+    square = n.new("GeometryNodeMeshGrid")
+    for i, v in enumerate((2, 2, 2, 2)):
+        square.inputs[i].default_value = v
+    shapes = n.do("GeometryNodeInstanceOnPoints", points, None, square.outputs[0], None, None, turn, n.named("mc_size"))
+    shapes = n.do("GeometryNodeRealizeInstances", shapes)
+    corner = n.do("ShaderNodeSeparateXYZ", square.outputs[1]), n.do("ShaderNodeSeparateXYZ", square.outputs[1], out=1)
+    (left, top), (right, bottom) = ([n.do("ShaderNodeSeparateXYZ", n.named(k, "FLOAT_VECTOR"), out=i) for i in (0, 1)] for k in ("mc_low", "mc_high"))
+    uv = n.do("ShaderNodeCombineXYZ", n.between(corner[0], left, right), n.math("SUBTRACT", 1.0, n.between(corner[1], bottom, top)))
+    shapes = n.store(shapes, "UVMap", "FLOAT2", uv, "CORNER")
+    for i, mat in materials.items():
+        shapes = n.do("GeometryNodeSetMaterial", shapes, n.do("FunctionNodeCompare", n.named("mc_material", "INT"), i, data_type="INT", operation="EQUAL"), mat)
+    n.feed(sink.inputs[0], shapes)
+    tree[FIRST] = 0  # so that the 3D view notices another camera, see _refresh
+    return tree
+
+
+def _table(name, collection, places, **columns):
+    """A hidden mesh of loose points that holds numbers for the particles."""
+    obj = _points(name, collection, places, **columns)
+    obj.hide_render = obj.hide_viewport = obj.hide_select = True
+    return obj
+
+
+def _points(name, collection, places, **columns):
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(places))
+    mesh.vertices.foreach_set("co", places.astype(np.float32).ravel())
+    for key, v in columns.items():
+        kind, field, exact = ("FLOAT_VECTOR", "vector", np.float32) if v.ndim > 1 else ("FLOAT", "value", np.float32) if v.dtype.kind == "f" else ("INT", "value", np.int32)
+        mesh.attributes.new(key, kind, "POINT").data.foreach_set(field, v.astype(exact).ravel())
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    return obj
+
+
+def particles(p, collection, frame, first, look, groups):
+    """Adds one object per type of particle. Each of its points is one particle: select it in Edit Mode to move or delete it."""
+    (texture, left, top, right, bottom), (kind, begins, rows, _, _, near, *_), (x, y, z, size, rgba, light, sprite) = p["sprite"], p["particle"], p["row"]
+    wanted = [i for i in np.unique(kind) if KINDS.get(p["types"][i][0], ("OTHER",))[0] in groups]
+    if not wanted:
+        return None
+    rate = p["samplesPerSecond"] * p["betweenSteps"]
+    own = bpy.data.collections.new("Particles")
+    collection.children.link(own)
+    root = bpy.data.objects.new("Particles", None)
+    own.objects.link(root)
+    root.empty_display_size = 0.5
+    root[PARTICLES], root["rate"] = True, rate  # steps per second
+    for name, value, text in (("show", True, "Show the particles"), ("opacity", 1.0, "1 is as in the game"),
+                              ("all", p["distance"] > 16, "Also show particles that are too far from the camera in use to be shown by the game")):
+        root[name] = value
+        ui = root.id_properties_ui(name)
+        ui.update(description=text, **({"min": 0.0, "max": 1.0} if name == "opacity" else {}))
+    # Two keyframes play all particles. Move or scale them to change the time
+    root["time"], last = 0.0, p["poses"] - 1
+    if last:
+        _curves(root, '["time"]', frame(np.array([0, last]) / p["betweenSteps"]), [[0, last]], [1, 1])
+
+    # Only what the wanted types need
+    start = np.concatenate([[0], np.cumsum(rows, dtype=int)[:-1]])
+    take = np.isin(kind, wanted)
+    if not take.all():
+        keep = np.repeat(take, rows)
+        x, y, z, size, rgba, light, sprite = (v[keep] for v in (x, y, z, size, rgba, light, sprite))
+        kind, begins, rows, near = (v[take] for v in (kind, begins, rows, near))
+        start = np.concatenate([[0], np.cumsum(rows, dtype=int)[:-1]])
+    byte = lambda v, shift: (v >> shift & 255).astype(np.float32) / 255
+    place = np.stack([x, -z, y], 1)  # y up to z up, as the add-on does
+    tracks = _table("Particle Tracks", own, place, size=size, sprite=sprite, alpha=byte(rgba, 0),
+                    tint=np.stack([byte(rgba, 24 - 8 * i) * byte(light, 16 - 8 * i) for i in range(3)], 1))
+    images, solid = {}, np.zeros(len(texture))
+    for t in np.unique(texture[np.unique(sprite)]):
+        images[t] = _picture("Particle " + os.path.basename(p["textures"][t])[:-4], p["png"][t], exact=True)
+        on = texture == t
+        solid[on] = _solid(images[t], [v[on] for v in (left, top, right, bottom)])
+    pictures = _table("Particle Pictures", own, np.zeros((len(texture), 3)), low=np.stack([left, top, texture], 1), high=np.stack([right, bottom, solid], 1))
+    materials = {2 * int(t) + see: _particle_material(image.name + (" see-through" if see else ""), image, not see, look)
+                 for t, image in images.items() for see in (0, 1)}
+    same = np.unique(np.column_stack([begins, place[start].astype(np.float32).view(np.int32)]), axis=0, return_inverse=True)[1].ravel()
+    order = np.argsort(same, kind="stable")
+    stack = np.empty(len(same), int)  # how many before it were made at the same time and place
+    stack[order] = np.arange(len(same)) - np.searchsorted(same[order], same[order])
+    tree = _particle_tree(root, tracks, pictures, materials, rate, first[FIRST] if first else -1)
+    for i in wanted:
+        mine, (name, flat) = kind == i, p["types"][i]
+        count, one = int(mine.sum()), np.ones(mine.sum())
+        obj = _points("Particles " + name, own, place[start[mine]], start=start[mine], count=rows[mine], first=begins[mine], near=near[mine], stack=stack[mine],
+                      flat=np.full(count, int(flat)), scale=one, opacity=one, delay=0 * one)
+        obj.parent = root
+        obj[PARTICLES] = name
+        obj.visible_shadow = obj.visible_diffuse = False
+        obj.modifiers.new("Particles", "NODES").node_group = tree
+        for t in np.unique(texture[np.unique(sprite[np.repeat(mine, rows)])]):
+            obj.data.materials.append(materials[2 * int(t)])
+            obj.data.materials.append(materials[2 * int(t) + 1])
+    for obj in (tracks, pictures):
+        obj.parent = root
+    return root
+
+
 def _pair(scene):
     """(first-person camera, path camera) of the replay in use, or None"""
     pairs = [(o, o.get(OTHER)) for o in scene.objects if o.type == "CAMERA" and FIRST in o]
@@ -1063,13 +1415,14 @@ def _materials(entities):
     return [m for m in used if m in own or not m.name.startswith("ent_")]
 
 
-def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first=True, arms=True, items=True):
+def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first=True, arms=True, items=True, dust=tuple(GROUPS)):
     """Sets up the replay that was just imported from this file and returns its camera.
 
     look: show the light exported from the game. smooth: add the poses captured between the samples.
     shadows: "MINECRAFT" round blobs as in the game, "SUN" characters cast real shadows from a lamp, "NONE".
     first: add the first-person camera if the file has one; the camera of the path stays the scene's camera.
     arms, items: also add that player's own arms and held items, if the file has them.
+    dust: the groups of particles to add, if the file has particles; see GROUPS.
     Raises SetupError, before changing anything, if the file and the scene do not fit. report gets remarks as text.
     """
     if shadows not in {"MINECRAFT", "SUN", "NONE"}:
@@ -1126,6 +1479,7 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first
                 for a, b in _ranges(n is not None and re.sub(r"\.|\s", "_", n) == name for n in seen):
                     _hide(part, first_frame + a * step, first_frame + b * step)
 
+    eyes = None
     if first and replay["first"]:
         if replay["first"].get("newer"):
             report("The first-person camera in this file needs a newer version of this helper")
@@ -1139,6 +1493,12 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first
                     report("The first-person arms and items in this file need a newer version of this helper")
                 else:
                     first_person_hand(replay["hand"], replay["first"], eyes, empty.users_collection[0], times, smooth, look, arms, items)
+
+    if dust and replay["particles"]:
+        if replay["particles"].get("newer"):
+            report("The particles in this file need a newer version of this helper")
+        else:
+            particles(replay["particles"], empty.users_collection[0], lambda sample: first_frame + sample * step, eyes, look, dust)
 
     # An open 3D view keeps its own copy of the scene. Without this, that copy lacks the new light values and characters
     # stay black until the file is opened again.
@@ -1181,6 +1541,20 @@ class _Options:
                                                      "Only files exported with a first-person camera have it")
     arms: bpy.props.BoolProperty(name="Arms", default=True, description="Add the arms the player saw, as separate objects")
     items: bpy.props.BoolProperty(name="Held items", default=True, description="Add the items the player held, as separate objects")
+    dust: bpy.props.EnumProperty(name="Particles", options={"ENUM_FLAG"}, default=set(GROUPS), items=tuple(
+        (key, name, "Add these particles: " + ", ".join(label.lower() for group, label in KINDS.values() if group == key))
+        for key, name in GROUPS.items()))
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split, layout.use_property_decorate = True, False
+        for name in ("fps", "smooth", "look", "shadows", "first_person", "arms", "items"):
+            if hasattr(self, name):
+                layout.prop(self, name)
+        layout.label(text="Particles, if the file has them:")
+        column = layout.column(align=True)
+        column.use_property_split = False
+        column.prop(self, "dust")
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -1202,7 +1576,7 @@ class _Options:
 
     def set_up(self):
         setup(self.filepath, self.look, self.shadows, self.smooth, lambda text: self.report({"WARNING"}, text), self.first_person,
-              self.arms, self.items)
+              self.arms, self.items, self.dust)
 
 
 class REPLAY189_OT_setup_camera(_Options, bpy.types.Operator):
@@ -1365,13 +1739,94 @@ class REPLAY189_PT_cameras(bpy.types.Panel):
                 row.operator(REPLAY189_OT_arm_skin.bl_idname, text="", icon="LOOP_BACK").reset = True
 
 
+def _dust(root):
+    """The particle objects of one import, by name."""
+    return sorted((o for o in root.children if o.type == "MESH" and PARTICLES in o), key=lambda o: o.name)
+
+
+def _switch(obj):
+    """The Show switch in the modifier of a particle object, if the user has not removed it."""
+    for m in obj.modifiers:
+        if m.type == "NODES" and m.node_group:
+            for item in m.node_group.interface.items_tree:
+                if item.item_type == "SOCKET" and item.in_out == "INPUT" and item.name == "Show":
+                    return getattr(m.properties.inputs, item.identifier, None)
+
+
+class REPLAY189_OT_edit_particles(bpy.types.Operator):
+    """Edit the particles of this type that exist at the current frame. Each point is one of them, at the place where it appeared. """ \
+        """Move a point to move the particle's whole way, or delete it. Alt+H shows the points of all times, Tab ends editing"""
+    bl_idname = "replay189.edit_particles"
+    bl_label = "Edit Single Particles"
+    bl_options = {"REGISTER", "UNDO"}
+    name: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        obj = context.scene.objects.get(self.name)
+        if not obj or PARTICLES not in obj or not obj.parent or "time" not in obj.parent:
+            self.report({"ERROR"}, "These particles are no longer in the scene")
+            return {"CANCELLED"}
+        if not obj.visible_get():
+            self.report({"ERROR"}, "These particles are hidden. Show them first")
+            return {"CANCELLED"}
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for o in context.selected_objects:
+            o.select_set(False)
+        context.view_layer.objects.active = obj
+        obj.select_set(True)
+        mesh, n = obj.data, len(obj.data.vertices)
+        columns = {}
+        for key, kind in (("first", np.int32), ("count", np.int32), ("delay", np.float32)):
+            columns[key] = np.empty(n, kind)
+            mesh.attributes[key].data.foreach_get("value", columns[key])
+        age = obj.parent["time"] - columns["first"] - columns["delay"] * obj.parent["rate"] + 0.01
+        away = (age < 0) | (age >= columns["count"])
+        mesh.vertices.foreach_set("hide", away)
+        mesh.vertices.foreach_set("select", np.zeros(n, bool))
+        mesh.update()
+        bpy.ops.object.mode_set(mode="EDIT")
+        self.report({"INFO"}, f"{n - away.sum()} of {n} particles exist at this frame")
+        return {"FINISHED"}
+
+
+class REPLAY189_PT_particles(bpy.types.Panel):
+    bl_idname = "REPLAY189_PT_particles"
+    bl_label = "Replay Particles"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Replay"
+
+    @classmethod
+    def poll(cls, context):
+        return any(PARTICLES in o and o.type == "EMPTY" for o in context.scene.objects)
+
+    def draw(self, context):
+        for root in [o for o in context.scene.objects if PARTICLES in o and o.type == "EMPTY" and "show" in o]:
+            layout = self.layout.box()
+            row = layout.row(align=True)
+            row.scale_y = 1.3
+            row.prop(root, '["show"]', text="Particles", toggle=True)
+            row.prop(root, '["all"]', text="Distant ones too", toggle=True)
+            layout.prop(root, '["opacity"]', text="Opacity", slider=True)
+            grid = layout.column(align=True)
+            for obj in _dust(root):
+                row, switch = grid.row(align=True), _switch(obj)
+                text = KINDS.get(obj[PARTICLES], ("", obj[PARTICLES]))[1]
+                if switch:
+                    row.prop(switch, "value", text=text, toggle=True)
+                else:
+                    row.label(text=text)
+                row.operator(REPLAY189_OT_edit_particles.bl_idname, text="", icon="EDITMODE_HLT").name = obj.name
+
+
 def _menu(self, context):
     self.layout.operator(REPLAY189_OT_import_replay.bl_idname, text="Minecraft 1.8.9 Replay, ready to render (.replay)")
     self.layout.operator(REPLAY189_OT_setup_camera.bl_idname)
 
 
 CLASSES = (REPLAY189_OT_setup_camera, REPLAY189_OT_import_replay, REPLAY189_OT_switch_camera, REPLAY189_OT_remove_cuts,
-           REPLAY189_OT_arm_skin, REPLAY189_PT_cameras)
+           REPLAY189_OT_arm_skin, REPLAY189_OT_edit_particles, REPLAY189_PT_cameras, REPLAY189_PT_particles)
 HANDLERS = (bpy.app.handlers.frame_change_pre, _on_frame), (bpy.app.handlers.depsgraph_update_post, _on_change)
 
 

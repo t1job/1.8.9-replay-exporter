@@ -66,7 +66,7 @@ cam = h.setup(a, report=print); check('the good file still works after all those
 
 empty(); cam, remarks = load(edited('newer', extras__json=b'{"firstPerson":2,"other":7}'))
 check('newer first-person version: the rest imports, with a remark', cam.name == 'Minecraft Camera' and not firsts() and len(remarks) == 1, remarks)
-empty(); cam, remarks = load(edited('unknown_extra', extras__json=b'{"firstPerson":1,"particles":1}')); check('unknown other section is ignored', len(firsts()) == 1 and not remarks, remarks)
+empty(); cam, remarks = load(edited('unknown_extra', extras__json=b'{"firstPerson":1,"somethingNew":1}')); check('unknown other section is ignored', len(firsts()) == 1 and not remarks, remarks)
 empty(); cam, remarks = load(edited('gone', first_person__json=js(hide=['nobody']))); check('a body that is not in the scene', len(firsts()) == 1, remarks)
 empty(); cam, remarks = load(a, first=False); check('option off: no camera, no group, no driver', not firsts() and not remarks and not [g for g in bpy.data.node_groups if 'irst' in g.name] and not h._pair(bpy.context.scene), remarks)
 
