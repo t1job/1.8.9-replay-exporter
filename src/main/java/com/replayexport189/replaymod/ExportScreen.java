@@ -22,7 +22,7 @@ import java.util.List;
 
 /** Asks for a file name and the options, then exports the current ReplayMod camera path. */
 public final class ExportScreen extends GuiScreen {
-    static final int EXPORT = 0, CANCEL = 1, SHADING = 2, MOTION = 3, FOLDER = 4, FIRST_PERSON = 5;
+    static final int EXPORT = 0, CANCEL = 1, SHADING = 2, MOTION = 3, FOLDER = 4, FIRST_PERSON = 5, ARMS = 6, ITEMS = 7;
     private static final int GREY = 0xA0A0A0, RED = 0xFF7070;
 
     private final ReplayHandler handler;
@@ -72,7 +72,9 @@ public final class ExportScreen extends GuiScreen {
         buttonList.add(new GuiButton(SHADING, x, top + 76, 148, 20, ""));
         buttonList.add(new GuiButton(MOTION, x + 152, top + 76, 148, 20, ""));
         buttonList.add(new GuiButton(FOLDER, x + 101, top + 208, 98, 20, "Open folder"));
-        buttonList.add(new GuiButton(FIRST_PERSON, x, top + 133, 300, 20, ""));
+        buttonList.add(new GuiButton(FIRST_PERSON, x, top + 133, 148, 20, ""));
+        buttonList.add(new GuiButton(ARMS, x + 152, top + 133, 72, 20, ""));
+        buttonList.add(new GuiButton(ITEMS, x + 228, top + 133, 72, 20, ""));
         labels();
     }
 
@@ -92,7 +94,11 @@ public final class ExportScreen extends GuiScreen {
     private void labels() {
         buttonList.get(SHADING).displayString = "Shading: " + (settings.shaded ? "as in Minecraft" : "none");
         buttonList.get(MOTION).displayString = "Motion: " + (settings.smooth ? "60 poses/second" : "20 poses/second");
-        buttonList.get(FIRST_PERSON).displayString = "First-person camera: " + (player == null ? "off" : player.name);
+        buttonList.get(FIRST_PERSON).displayString = player == null ? "First person: off"
+                : fontRendererObj.trimStringToWidth("View: " + player.name, 140);
+        buttonList.get(ARMS).displayString = "Arms: " + (settings.arms ? "on" : "off");
+        buttonList.get(ITEMS).displayString = "Items: " + (settings.items ? "on" : "off");
+        buttonList.get(ARMS).enabled = buttonList.get(ITEMS).enabled = player != null;
         buttonList.get(EXPORT).displayString = replace == null ? "Export" : "Replace file";
     }
 
@@ -125,7 +131,8 @@ public final class ExportScreen extends GuiScreen {
         drawString(fontRendererObj, settings.smooth ? "without it, Blender shows 20 poses per second."
                 : "The Blender helper is still needed for camera and light.", x, top + 120, GREY);
         drawString(fontRendererObj, player == null ? "Can add what one player sees as a second camera."
-                : "Adds this player's view as a second camera.", x, top + 156, GREY);
+                : "Adds this player's view" + (settings.arms ? settings.items ? ", arms and held items." : " and arms."
+                : settings.items ? " and held items." : " as a second camera."), x, top + 156, GREY);
         drawString(fontRendererObj, "Saves to:", x, top + 168, GREY);
         String path = folder.getAbsoluteFile().toPath().normalize().toString();
         drawString(fontRendererObj, shorten(path, 248), x + 52, top + 168, 0xE0E0E0);
@@ -191,6 +198,8 @@ public final class ExportScreen extends GuiScreen {
         if (button.id == MOTION) settings.smooth = !settings.smooth;
         if (button.id == CANCEL) mc.displayGuiScreen(null);
         if (button.id == FOLDER) open(folder);
+        if (button.id == ARMS) settings.arms = !settings.arms;
+        if (button.id == ITEMS) settings.items = !settings.items;
         if (button.id == FIRST_PERSON) mc.displayGuiScreen(new PlayerScreen(this, players()));
         if (button.id == EXPORT) export();
         labels();
@@ -247,6 +256,8 @@ public final class ExportScreen extends GuiScreen {
                     TimelineExporter exporter = new TimelineExporter(handler, timeline.getTimeline(), out, settings.radius, settings.shaded);
                     exporter.steps = settings.smooth ? 3 : 1;
                     exporter.firstPerson = player == null ? null : player.id;
+                    exporter.arms = settings.arms;
+                    exporter.items = settings.items;
                     result = done(exporter.run());
                 } catch (ProgressScreen.Cancelled e) {
                     ReplayExportMod.LOGGER.info("Export cancelled");

@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.replayexport189.ReplayExportMod;
+import com.replayexport189.capture.FirstPersonCapture;
 import com.replaymod.core.ReplayMod;
 import com.replaymod.core.events.KeyBindingEventCallback;
 import com.replaymod.render.hooks.ForceChunkLoadingHook;
@@ -18,6 +19,7 @@ import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.util.ScreenShotHelper;
+import net.minecraftforge.client.event.RenderLivingEvent;
 import net.minecraftforge.fml.common.FMLCommonHandler;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
@@ -138,6 +140,7 @@ public final class AutoExport {
             ReplayExportMod.LOGGER.info("UI test: first in the list is " + dialog.player().label());
         } else if (uiTick == 147 && config.has("pov")) {
             shot("ui_first_person");
+            if (config.has("uiWithoutItems")) click(((ExportScreen) mc.currentScreen).button(ExportScreen.ITEMS));
         } else if (uiTick == 150) {
             shot("ui_20");
             ExportScreen dialog = (ExportScreen) mc.currentScreen;
@@ -258,7 +261,7 @@ public final class AutoExport {
     private void export(ReplayHandler handler) throws Exception {
         SPTimeline timeline = timeline(handler);
         final File out = new File(config.get("out").getAsString());
-        TimelineExporter exporter = new TimelineExporter(handler, timeline.getTimeline(), out,
+        final TimelineExporter exporter = new TimelineExporter(handler, timeline.getTimeline(), out,
                 config.get("radius").getAsInt(),
                 !config.has("shaded") || config.get("shaded").getAsBoolean());
         if (config.has("rate")) exporter.rate = config.get("rate").getAsInt();
@@ -266,21 +269,48 @@ public final class AutoExport {
         if (config.has("bob")) Minecraft.getMinecraft().gameSettings.viewBobbing = config.get("bob").getAsBoolean();
         if (config.has("steps")) exporter.steps = config.get("steps").getAsInt();
         if (config.has("pov")) exporter.firstPerson = player(handler, config.get("pov").getAsString()).id;
+        exporter.arms = config.has("arms") && config.get("arms").getAsBoolean();
+        exporter.items = config.has("items") && config.get("items").getAsBoolean();
         final Set<Integer> shots = new HashSet<Integer>();
         if (config.has("screenshots")) {
             for (JsonElement e : config.getAsJsonArray("screenshots")) shots.add(e.getAsInt());
         }
         mc.gameSettings.hideGUI = true;
+        final StringBuilder reference = config.has("handReference") ? new StringBuilder() : null; // the path has to spectate a player
         exporter.listener = new TimelineExporter.SampleListener() {
             @Override
-            public void onSample(int sample, float partial) {
-                if (shots.contains(sample)) screenshot(out, sample, partial);
+            public void onSample(int sample, float partial) throws Exception {
+                if (reference != null) {
+                    if (sample == 0) draw(partial, true); // ReplayMod starts the arm's sway anew the first time it draws a player's hand
+                    reference.append(sample);
+                    for (double[] box : FirstPersonCapture.reference(mc, exporter.entities, partial))
+                        for (double v : box) reference.append(' ').append(v);
+                    reference.append('\n');
+                }
+                if (shots.contains(sample)) screenshot(out, sample, partial, reference != null);
             }
         };
         exporter.run();
+        if (reference != null) java.nio.file.Files.write(new File(out.getPath() + ".hand.txt").toPath(), reference.toString().getBytes("UTF-8"));
     }
 
-    private void screenshot(File out, int sample, float partial) {
+    /** Names over players are switched off in pictures that show the hand. */
+    @SubscribeEvent
+    public void onName(RenderLivingEvent.Specials.Pre<?> event) {
+        event.setCanceled(true);
+    }
+
+    private void screenshot(File out, int sample, float partial, boolean hand) {
+        draw(partial, hand);
+        ScreenShotHelper.saveScreenshot(out.getParentFile(), "ingame_" + sample + ".png",
+                mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
+    }
+
+    private void draw(float partial, boolean hand) {
+        if (hand) {
+            mc.gameSettings.hideGUI = false;
+            mc.objectMouseOver = null; // no frame around a block
+        }
         ForceChunkLoadingHook hook = new ForceChunkLoadingHook(mc.renderGlobal);
         try {
             for (int i = 0; i < 3; i++) { // chunk visibility lags one frame behind the camera
@@ -288,10 +318,9 @@ public final class AutoExport {
                 mc.entityRenderer.renderWorld(partial, 0);
             }
             mc.getFramebuffer().unbindFramebuffer();
-            ScreenShotHelper.saveScreenshot(out.getParentFile(), "ingame_" + sample + ".png",
-                    mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
         } finally {
             hook.uninstall();
+            mc.gameSettings.hideGUI = true;
         }
     }
 }

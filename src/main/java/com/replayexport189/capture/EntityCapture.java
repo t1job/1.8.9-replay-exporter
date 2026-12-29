@@ -116,7 +116,7 @@ public final class EntityCapture {
     public final Set<String> unsupported = new TreeSet<String>();
     public final Set<String> warnings = new TreeSet<String>();
     final DrawRecorder recorder;
-    private final Lightmap lightmap;
+    final Lightmap lightmap;
     final int steps;
     private long skinWaitBudgetMs = 15000;
     public long nanos;
@@ -308,7 +308,7 @@ public final class EntityCapture {
         return Affine.mul(d.matrix, Affine.inverse(local));
     }
 
-    private static String itemName(ItemStack stack) {
+    static String itemName(ItemStack stack) {
         Object id = Item.itemRegistry.getNameForObject(stack.getItem());
         return id == null ? "item" : id.toString().replaceAll("^minecraft:", "").replaceAll("[^A-Za-z0-9_-]", "_");
     }

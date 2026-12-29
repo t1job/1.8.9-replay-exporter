@@ -67,6 +67,61 @@ final class Affine {
                 2 * (x * z - w * y) * t[7], 2 * (y * z + w * x) * t[8], (1 - 2 * (x * x + y * y)) * t[9], t[2]};
     }
 
+    /**
+     * Some items are stretched along a direction that is not one of their own axes, as a drawn bow is. Position, rotation
+     * and scale cannot express that, unless the mesh is turned first.
+     *
+     * @return a rotation to put between the matrices and the mesh (a mirroring one if they mirror), or null if none is needed
+     */
+    static double[] straight(java.util.List<double[]> matrices) {
+        double[] worst = null;
+        double most = 1e-4;
+        for (double[] m : matrices) {
+            double[][] s = squares(m);
+            double skew = Math.max(Math.abs(s[0][1]) / Math.sqrt(s[0][0] * s[1][1]), Math.max(Math.abs(s[0][2])
+                    / Math.sqrt(s[0][0] * s[2][2]), Math.abs(s[1][2]) / Math.sqrt(s[1][1] * s[2][2])));
+            if (skew > most) {
+                most = skew;
+                worst = m;
+            }
+        }
+        boolean mirrored = !matrices.isEmpty() && det(matrices.get(0)) < 0;
+        if (worst == null) return mirrored ? new double[]{-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0} : null;
+        double[][] a = squares(worst), v = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        for (int sweep = 0; sweep < 30; sweep++) { // Jacobi: the directions the matrix stretches along
+            for (int p = 0; p < 2; p++) {
+                for (int q = p + 1; q < 3; q++) {
+                    if (Math.abs(a[p][q]) < 1e-15) continue;
+                    double angle = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]), c = Math.cos(angle), s = Math.sin(angle);
+                    for (int k = 0; k < 3; k++) {
+                        double x = a[k][p], y = a[k][q];
+                        a[k][p] = c * x - s * y;
+                        a[k][q] = s * x + c * y;
+                    }
+                    for (int k = 0; k < 3; k++) {
+                        double x = a[p][k], y = a[q][k];
+                        a[p][k] = c * x - s * y;
+                        a[q][k] = s * x + c * y;
+                        x = v[k][p];
+                        y = v[k][q];
+                        v[k][p] = c * x - s * y;
+                        v[k][q] = s * x + c * y;
+                    }
+                }
+            }
+        }
+        double[] r = {v[0][0], v[0][1], v[0][2], 0, v[1][0], v[1][1], v[1][2], 0, v[2][0], v[2][1], v[2][2], 0};
+        if (det(r) < 0 != mirrored) for (int i = 0; i < 3; i++) r[i * 4] = -r[i * 4];
+        return r;
+    }
+
+    /** Dot products of the three columns with each other. */
+    private static double[][] squares(double[] m) {
+        double[][] s = new double[3][3];
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) s[i][j] = m[i] * m[j] + m[4 + i] * m[4 + j] + m[8 + i] * m[8 + j];
+        return s;
+    }
+
     static double maxDifference(double[] a, double[] b) {
         double d = 0;
         for (int i = 0; i < 12; i++) d = Math.max(d, Math.abs(a[i] - b[i]));

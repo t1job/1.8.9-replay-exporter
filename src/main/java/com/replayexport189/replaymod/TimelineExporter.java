@@ -70,7 +70,11 @@ public final class TimelineExporter {
     public int steps = 3;
     /** The player whose view is captured as a second camera, or null. The path's own camera is not affected. */
     public UUID firstPerson;
+    /** Also capture that player's own arms and held items, as separate objects. */
+    public boolean arms, items;
     private FirstPersonCapture eyes;
+    /** Only during the capture. Tests also look at it. */
+    EntityCapture entities;
     private int step;
     /** Only tests change this: more samples show what the game draws between the exported ones. */
     public int rate = RATE;
@@ -160,11 +164,11 @@ public final class TimelineExporter {
             mc.displayGuiScreen(previous);
             throw e;
         }
-        if (firstPerson != null) eyes = new FirstPersonCapture(firstPerson);
+        if (firstPerson != null) eyes = new FirstPersonCapture(firstPerson, arms, items);
         Player player = new Player();
         player.start(timeline);
         WorldRecorder world = null;
-        EntityCapture entities = null;
+        entities = null;
         try {
             Timer timer = ((MinecraftAccessor) mc).getTimer();
             preroll(timer);
@@ -197,6 +201,7 @@ public final class TimelineExporter {
                     if (cell != null && !between) world.firstPersonCells.put(cell, n == null ? 1 : n + 1);
                 }
                 entities.sample(mc, origin, step, partial);
+                if (eyes != null) eyes.hand(mc, entities, world, step, partial);
                 if (testListener != null && !between) testListener.onSample(sample, partial);
                 if (listener != null && !between) listener.onSample(sample, partial);
                 progress.show("Step 2 of 3: Capturing the replay", ExportScreen.clock(sample * 1000L / rate) + " of "
@@ -355,6 +360,7 @@ public final class TimelineExporter {
         WorldMesher mesher = new WorldMesher(world);
         mesher.write(archive, origin);
         if (eyes != null) firstPerson(archive, rigs, mesher, total);
+        String hand = eyes == null || eyes.poses() == 0 ? null : eyes.writeHand(archive, entities, world, RATE, steps);
         Result r = new Result(archive.save(output));
         if (!r.file.equals(output)) r.warnings.add(output.getName() + " is in use by another program, so this export was saved as " + r.file.getName() + ".");
         for (String f : mesher.failures()) r.warnings.add("A block could not be exported: " + f);
@@ -371,7 +377,7 @@ public final class TimelineExporter {
         section(log, "PLEASE CHECK", r.warnings, "Nothing went wrong.");
         section(log, "LEFT OUT: found in this recording, but cannot be exported", out, "Nothing.");
         section(log, "NEVER EXPORTED by this version", Arrays.asList("name tags and the health number under them",
-                "the first-person arm and held item of a spectated player", "particles, block-breaking cracks, sky, clouds, fog",
+                hand != null ? "water, fire and pumpkins over the whole first-person view" : "the first-person arm and held item of a spectated player", "particles, block-breaking cracks, sky, clouds, fog",
                 "lightning's flash on the world, changes in the time of day, sounds"), "");
         List<String> details = new ArrayList<String>(Arrays.asList(
                 total + " samples at " + RATE + " per second, " + archive.betweenPoses + " part poses between them"
@@ -385,6 +391,7 @@ public final class TimelineExporter {
                 "entities: " + rigs.counts + " with " + rigs.parts + " parts, captured in " + entities.nanos / 1000000 + " ms"));
         if (eyes != null && eyes.poses() > 0) details.add("first-person camera: " + eyes.name() + ", " + eyes.poses() + " poses, captured in "
                 + eyes.nanos / 1000000 + " ms");
+        if (hand != null) details.add(hand);
         section(log, "DETAILS", details, "");
         for (String line : log) if (!line.isEmpty()) ReplayExportMod.LOGGER.info(line);
         try {
@@ -413,6 +420,10 @@ public final class TimelineExporter {
                 + ", where it sees no blocks. A larger world area helps.");
         if (mesher.firstPersonClosed > 0) notes.add(who + "for " + seconds(mesher.firstPersonClosed)
                 + " it is in a closed room that the other camera cannot see into. The walls of that room are missing.");
+        int[] over = eyes.overlays();
+        String[] what = {"under water", "on fire", "inside a block"};
+        for (int i = 0; i < 3; i++) if (over[i] > 0) notes.add(who + eyes.name() + " is " + what[i] + " for " + seconds(over[i] / (double) steps)
+                + ". What the game lays over the whole view then is not exported.");
     }
 
     private String seconds(double samples) {

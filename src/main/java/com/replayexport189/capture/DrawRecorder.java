@@ -51,6 +51,8 @@ final class DrawRecorder extends WorldVertexBufferUploader implements ModelHooks
     private LayerRenderer<?> layer;
     private final Lightmap lightmap;
     private boolean active;
+    /** Note whether the game hides faces seen from behind, and the normals. Only the first-person hand asks for it. */
+    boolean culling;
 
     DrawRecorder(RenderManager manager, Lightmap lightmap) throws IOException, IllegalAccessException {
         this.lightmap = lightmap;
@@ -125,6 +127,7 @@ final class DrawRecorder extends WorldVertexBufferUploader implements ModelHooks
         d.matrix = new double[12];
         for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) d.matrix[r * 4 + c] = buffer.get(c * 4 + r);
         d.layer = layer;
+        if (culling) d.cull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         if (!ownColor) {
             buffer.clear();
             GL11.glGetFloat(GL11.GL_CURRENT_COLOR, buffer);
@@ -194,10 +197,11 @@ final class DrawRecorder extends WorldVertexBufferUploader implements ModelHooks
         VertexFormat format = w.getVertexFormat();
         ByteBuffer data = w.getByteBuffer();
         int n = w.getVertexCount(), stride = format.getNextOffset(), mode = w.getDrawMode();
-        int color = -1, uv = -1, light = -1;
+        int color = -1, uv = -1, light = -1, normal = -1;
         for (int i = 0; i < format.getElementCount(); i++) {
             VertexFormatElement e = format.getElement(i);
             if (e.getUsage() == VertexFormatElement.EnumUsage.COLOR) color = format.getOffset(i);
+            if (e.getUsage() == VertexFormatElement.EnumUsage.NORMAL) normal = format.getOffset(i);
             if (e.getUsage() == VertexFormatElement.EnumUsage.UV) {
                 if (e.getIndex() == 0) uv = format.getOffset(i);
                 else light = format.getOffset(i);
@@ -251,7 +255,12 @@ final class DrawRecorder extends WorldVertexBufferUploader implements ModelHooks
                             data.getShort(i * stride + light) & 0xFFFF, data.getShort(i * stride + light + 2) & 0xFFFF);
                 d.surface = new Draw.Surface(d.surface.texture, d.surface.flags | Draw.Surface.GLOW | Draw.Surface.FLAT);
             }
-            add(d, new Draw.Geometry(xyz, st, rgb));
+            Draw.Geometry g = new Draw.Geometry(xyz, st, rgb);
+            if (culling && normal >= 0) {
+                g.normals = new float[n / 4 * 3];
+                for (int i = 0; i < g.normals.length; i++) g.normals[i] = data.get(i / 3 * 4 * stride + normal + i % 3) / 127F;
+            }
+            add(d, g);
         }
     }
 

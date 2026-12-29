@@ -40,6 +40,14 @@ public class ExportSettingsTest {
         assertEquals("069a79f4-44e9-4726-a5be-fca90e38aaf5", ExportSettings.load(f).firstPerson);
         Files.write(f.toPath(), "firstPerson=somebody".getBytes("UTF-8"));
         assertEquals("", ExportSettings.load(f).firstPerson);
+        assertTrue("arms and items come with the view", ExportSettings.load(f).arms && ExportSettings.load(f).items);
+        s.arms = false;
+        s.save(f);
+        assertTrue(!ExportSettings.load(f).arms && ExportSettings.load(f).items);
+        s.arms = true;
+        s.items = false;
+        s.save(f);
+        assertTrue(ExportSettings.load(f).arms && !ExportSettings.load(f).items);
     }
 
     @Test

@@ -59,4 +59,28 @@ public class EntityMathTest {
         assertEquals("", EntityWriter.tintName(0xFFFFFF));
         assertEquals("_ff0000", EntityWriter.tintName(0xFF0000));
     }
+
+    /** A drawn bow is stretched along a direction that is not one of the item's own axes. */
+    @Test
+    public void skewedItemsAreTurnedUntilTheyFit() {
+        double[] item = Affine.compose(new double[]{0.1, 0.2, -0.3, 0.5, 0.5, -0.1, 0.7, 1.7, 1.7, 1.7}); // not a unit rotation yet
+        double length = Math.sqrt(0.25 + 0.25 + 0.01 + 0.49);
+        item = Affine.compose(new double[]{0.1, 0.2, -0.3, 0.5 / length, 0.5 / length, -0.1 / length, 0.7 / length, 1.7, 1.7, 1.7});
+        for (int mirror = 1; mirror >= -1; mirror -= 2) {
+            List<double[]> pulled = new ArrayList<double[]>();
+            for (int i = 0; i <= 10; i++) {
+                double[] arm = Affine.compose(new double[]{0.5, -0.5 + i * 0.01, -0.7, Math.cos(i * 0.02), Math.sin(i * 0.02), 0, 0, mirror, 1, 1 + i * 0.02});
+                pulled.add(Affine.mul(arm, item));
+            }
+            assertTrue("skewed", Affine.maxDifference(Affine.compose(Affine.decompose(pulled.get(10))), pulled.get(10)) > 1e-2);
+            double[] turn = Affine.straight(pulled);
+            assertEquals(mirror, Affine.det(turn), 1e-9);
+            for (double[] m : pulled) {
+                double[] straight = Affine.mul(m, turn);
+                assertEquals(0, Affine.maxDifference(Affine.compose(Affine.decompose(straight)), straight), 1e-9);
+                assertEquals("the mesh is turned back", 0, Affine.maxDifference(Affine.mul(straight, Affine.inverse(turn)), m), 1e-9);
+            }
+        }
+        assertNull("nothing to do", Affine.straight(java.util.Collections.singletonList(item)));
+    }
 }

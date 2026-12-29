@@ -1,9 +1,11 @@
 package com.replayexport189.capture;
 
+import com.replayexport189.format.HandFile;
+
 import java.util.Arrays;
 
 /** Values over time in plain arrays. A whole recording holds millions of matrices, too many for a map of objects. */
-final class Samples {
+final class Samples implements HandFile.Steps {
     private final int width;
     private int[] at = new int[16];
     private float[] values;
@@ -31,7 +33,8 @@ final class Samples {
         return size;
     }
 
-    int step(int i) {
+    @Override
+    public int step(int i) {
         return at[i];
     }
 

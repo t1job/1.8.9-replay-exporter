@@ -336,7 +336,7 @@ public final class EntityWriter {
 
     // ---- meshes ----
 
-    private static double[] centre(float[] xyz) {
+    static double[] centre(float[] xyz) {
         double[] c = new double[3];
         for (int k = 0; k < 3; k++) {
             float min = Float.MAX_VALUE, max = -Float.MAX_VALUE;
@@ -350,7 +350,7 @@ public final class EntityWriter {
     }
 
     /** @return per quad: 12 positions, 8 texture coordinates, 4 colours */
-    private static List<float[][]> quads(Piece p, double[] centre) throws IllegalAccessException {
+    static List<float[][]> quads(Piece p, double[] centre) throws IllegalAccessException {
         List<float[][]> out = new ArrayList<float[][]>();
         if (p.first.part == null) {
             Draw.Geometry g = p.first.geometry;
@@ -444,7 +444,7 @@ public final class EntityWriter {
         return true;
     }
 
-    private static double[] normal(float[] p) {
+    static double[] normal(float[] p) {
         double[] a = new double[3], b = new double[3];
         for (int k = 0; k < 3; k++) {
             a[k] = p[6 + k] - p[k];

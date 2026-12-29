@@ -31,7 +31,7 @@ def scene_state(skip=()):
     """Everything that can move, hide or colour an object: transforms, parents, every keyframe, modifiers, materials, lens."""
     res = {}
     for o in bpy.context.scene.objects:
-        if o.name in skip: continue
+        if o.name in skip or skip and o.name.startswith(('First-Person', 'Held ')): continue
         keys = []
         for d in (o, o.data):
             a = getattr(d, 'animation_data', None)
@@ -42,8 +42,8 @@ def scene_state(skip=()):
         res[o.name] = (o.type, o.parent and o.parent.name, tuple(map(tuple, o.matrix_basis)), o.hide_render, o.hide_viewport, tuple(keys),
                        tuple(m.type for m in o.modifiers if m.name != 'Hidden in first person'), tuple(s.material and s.material.name for s in o.material_slots),
                        o.type == 'CAMERA' and (o.data.lens, o.data.sensor_fit, o.data.clip_start, o.data.clip_end))
-    s = bpy.context.scene
-    return res, (s.camera.name, s.frame_start, s.frame_end, s.render.fps, s.view_settings.view_transform, len(bpy.data.materials), len(bpy.data.images))
+    s = bpy.context.scene; others = [m for m in bpy.data.materials if not m.name.startswith('Hand ')]
+    return res, (s.camera.name, s.frame_start, s.frame_end, s.render.fps, s.view_settings.view_transform, len(others), len({n.image.name for m in others if m.node_tree for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image}))
 
 
 def turned(p, q):

@@ -20,6 +20,8 @@ final class Draw {
     LayerRenderer<?> layer;
     Surface surface;
     int rgb = 0xFFFFFF;
+    /** Only noted while {@link DrawRecorder#culling}: faces seen from behind are not drawn. */
+    boolean cull;
     /** How many times the same part was already drawn in the same place, as with dyed leather and its trim. */
     int stacked;
 
@@ -71,6 +73,8 @@ final class Draw {
         final float[] xyz;
         final float[] uv;
         final int[] rgb;
+        /** What the lamps shine on, one direction per quad. Some edges of flat items point elsewhere than they look. Null if not noted. */
+        float[] normals;
         private final int hash;
 
         Geometry(float[] xyz, float[] uv, int[] rgb) {
@@ -89,7 +93,12 @@ final class Draw {
             System.arraycopy(o.xyz, 0, p, xyz.length, o.xyz.length);
             System.arraycopy(o.uv, 0, t, uv.length, o.uv.length);
             System.arraycopy(o.rgb, 0, c, rgb.length, o.rgb.length);
-            return new Geometry(p, t, c);
+            Geometry sum = new Geometry(p, t, c);
+            if (normals != null && o.normals != null) {
+                sum.normals = Arrays.copyOf(normals, normals.length + o.normals.length);
+                System.arraycopy(o.normals, 0, sum.normals, normals.length, o.normals.length);
+            }
+            return sum;
         }
 
         @Override

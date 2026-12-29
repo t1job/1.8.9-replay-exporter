@@ -3,14 +3,15 @@
 The official add-on (World Export 1.5.1) imports the world, the players and the camera path. This helper finishes the scene:
 - a real Blender camera on the path, with the recorded field of view; the spectated player is hidden from its own view
 - the poses captured between two samples, so motion has 60 poses per second instead of 20
-- a second camera with what one player saw, if the file was exported with a first-person camera
+- a second camera with what one player saw, if the file was exported with a first-person camera, and on it that player's own
+  arms and held items as separate objects
 - the light, shading, hurt flash and shadows of the game ("Minecraft look"; turn it off to light the scene yourself)
 It works beside the add-on and does not change it.
 
 Install: Edit > Preferences > Add-ons > Install from Disk, and pick the helper's .zip (or this file). Then use
     File > Import > Minecraft 1.8.9 Replay, ready to render     does everything in one step
     File > Import > Set Up Imported Minecraft 1.8.9 Replay      if you already imported the file with the add-on
-To switch between the two cameras or cut from one to the other: 3D view > sidebar (N) > Replay.
+To switch between the two cameras, cut from one to the other, or change the arms: 3D view > sidebar (N) > Replay.
 Without installing: import with the add-on, open this file in the Text Editor, press Run Script, pick the same file.
 From a script: import this module and call setup(path).
 """
@@ -19,6 +20,7 @@ import math
 import os
 import re
 import struct
+import tempfile
 import traceback
 import zipfile
 import zlib
@@ -40,6 +42,9 @@ TESTED = (5, 3)
 MARK = "replay189"  # custom property on everything that is already set up
 FIRST = "replay189_first_person"  # on each first-person camera: its number, which the hiding of that player's body looks for
 OTHER = "replay189_other_camera"  # on each first-person camera: the camera of the ReplayMod path
+SHOW = {"arm": "replay189_show_arms", "sleeve": "replay189_show_sleeves", "item": "replay189_show_items"}  # switches on that camera
+SKIN = "replay189_skin"  # on the material of the arms: the picture from the recording
+MODELS = {"default": "replay189_wide", "slim": "replay189_slim"}  # on each arm: its mesh in both widths
 
 
 class SetupError(RuntimeError):
@@ -80,6 +85,7 @@ def _linear(c):
 
 # Bits of a material in entity_info.json, see Draw.Surface in the exporter
 GLINT, GLOW, FLAT, NO_TINT, ADDITIVE, BLEND, HALF = 1, 2, 4, 8, 16, 32, 64
+HAND = 128  # only used here: a mesh that is stretched to fit the camera's field of view
 GLINT_COLOR = 0.3, 0.07, 0.65  # what the game's purple shine adds at full strength
 MEDIUM = 0.2  # display value of a typical, rather dark background
 SUN_SHARE = 0.45  # part of the brightness that a real shadow takes away
@@ -133,6 +139,25 @@ class _Nodes:
         low = self.math("DIVIDE", x, 12.92)
         return self.pick(self.math("GREATER_THAN", x, 0.04045), low, high)
 
+    def turn(self, vector, a, b, kind="VECTOR"):
+        n = self.new("ShaderNodeVectorTransform", vector_type=kind, convert_from=a, convert_to=b)
+        self.feed(n.inputs[0], vector)
+        return n.outputs[0]
+
+    def hand_normal(self):
+        """The normals the game gives its lamps, as they are before the field of view stretches the hand."""
+        n = self.new("ShaderNodeVectorMath", operation="MULTIPLY")
+        both = self.new("ShaderNodeCombineXYZ")
+        self.feed(both.inputs[0], self.attribute("mc_stretch").outputs["Fac"])
+        self.feed(both.inputs[1], self.attribute("mc_stretch").outputs["Fac"])
+        both.inputs[2].default_value = 1
+        self.feed(n.inputs[0], self.turn(self.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name="mc_normal").outputs["Vector"],
+                                         "OBJECT", "CAMERA", "NORMAL"))
+        self.feed(n.inputs[1], both.outputs[0])
+        unit = self.new("ShaderNodeVectorMath", operation="NORMALIZE")
+        self.feed(unit.inputs[0], n.outputs[0])
+        return self.turn(unit.outputs[0], "CAMERA", "WORLD")
+
     def pick(self, f, a, b):
         n = self.new("ShaderNodeMix", data_type="FLOAT")
         self.feed(n.inputs[0], f)
@@ -143,25 +168,33 @@ class _Nodes:
 
 def _entity_group(flags):
     """Minecraft 1.8.9's fixed-function entity lighting as a node group: two lamps, hurt tint, light level."""
-    name = f"Minecraft entity light {flags & (GLOW | FLAT | NO_TINT | ADDITIVE | HALF)}"
+    name = f"Minecraft entity light {flags & (GLOW | FLAT | NO_TINT | ADDITIVE | HALF | HAND)}"
     if name in bpy.data.node_groups:
         return bpy.data.node_groups[name]
     tree = bpy.data.node_groups.new(name, "ShaderNodeTree")
     tree.interface.new_socket("Color", in_out="INPUT", socket_type="NodeSocketColor")
+    if flags & HAND:
+        tree.interface.new_socket("Tint", in_out="INPUT", socket_type="NodeSocketColor")
     tree.interface.new_socket("Color", in_out="OUTPUT", socket_type="NodeSocketColor")
     n = _Nodes(tree)
     source, sink = n.new("NodeGroupInput"), n.new("NodeGroupOutput")
     color = [n.srgb(c) for c in n.split(source.outputs[0])]
     if not flags & FLAT:
         geometry = n.new("ShaderNodeNewGeometry")
-        side = n.math("SUBTRACT", 1.0, n.math("MULTIPLY", geometry.outputs["Backfacing"], 2.0))
+        side = 1.0 if flags & HAND else n.math("SUBTRACT", 1.0, n.math("MULTIPLY", geometry.outputs["Backfacing"], 2.0))
+        normal = n.hand_normal() if flags & HAND else geometry.outputs["True Normal"]
         shade = 0.4
         for lamp in ((0.2, 0.7, 1.0), (-0.2, -0.7, 1.0)):  # RenderHelper's LIGHT0_POS and LIGHT1_POS in Blender axes
             length = math.sqrt(sum(v * v for v in lamp))
-            facing = n.math("MULTIPLY", n.dot(geometry.outputs["True Normal"], tuple(v / length for v in lamp)), side)
+            facing = n.math("MULTIPLY", n.dot(normal, tuple(v / length for v in lamp)), side)
             shade = n.math("ADD", shade, n.math("MULTIPLY", n.math("MAXIMUM", facing, 0.0), 0.3 if flags & HALF else 0.6))
-        shade = n.math("MINIMUM", shade, 1.0)
-        color = [n.math("MULTIPLY", c, shade) for c in color]
+        if flags & HAND:  # the game limits the light only after tinting, so a tinted face can get more than full light
+            color = [n.math("MULTIPLY", c, n.math("MINIMUM", n.math("MULTIPLY", t, shade), 1.0)) for c, t in zip(color, n.split(source.outputs[1]))]
+        else:
+            shade = n.math("MINIMUM", shade, 1.0)
+            color = [n.math("MULTIPLY", c, shade) for c in color]
+    elif flags & HAND:
+        color = [n.math("MULTIPLY", c, t) for c, t in zip(color, n.split(source.outputs[1]))]
     if not flags & NO_TINT:
         overlay, amount = n.attribute("mc_overlay"), n.attribute("mc_overlay_amount")
         color = [n.pick(amount.outputs["Fac"], c, o) for c, o in zip(color, n.split(overlay.outputs["Color"]))]
@@ -450,6 +483,7 @@ def read_replay(path):
                 "materials": {line[7:].strip() for f in files if f.endswith(".mtl")
                               for line in z.read(f).decode().splitlines() if line.startswith("newmtl ")},
                 "first": read_first_person(z, files),
+                "hand": read_hand(z, files),
             }
             fov = r["info"]["verticalFovDegrees"]
             if not fov or r["between"] and r["info"]["betweenSteps"] < 2:
@@ -499,6 +533,65 @@ def read_first_person(z, files):
         raise ValueError("first-person camera has impossible values")
     first["player"], first["hide"] = str(first["player"]), [str(n) for n in first["hide"]]
     return first
+
+
+def read_hand(z, files):
+    """The optional arms and held items of the first-person view, see docs/Blender.md."""
+    version = json.loads(z.read("extras.json")).get("hand") if "extras.json" in files else None
+    if version is None:
+        return None
+    if version != 1:
+        return {"newer": True}
+    hand, data = json.loads(z.read("first_person_hand.json")), z.read("first_person_hand.bin")
+    poses, row = hand["poses"], np.dtype([("step", ">i4"), ("value", ">f4", 10)])
+    if poses < 1 or hand["betweenSteps"] < 1 or len(data) != poses * 40 + row.itemsize * sum(p["rows"] for p in hand["pieces"]):
+        raise ValueError("first-person hand has the wrong length")
+    hand["rows"] = rows = np.frombuffer(data, ">f8", poses * 5).reshape(-1, 5).astype(float)
+    there, at = ~np.isnan(rows).any(1), poses * 40
+    if not np.isfinite(rows[there]).all() or not ((rows[there, 0] > 0) & (rows[there, 0] < 180)).all():
+        raise ValueError("first-person hand has impossible values")
+    for t in hand["textures"]:
+        t["png"] = z.read(t["file"])
+        t["changes"] = np.array(t.get("changes") or [[0, 0]], int).reshape(-1, 2)
+        if t["frames"] < 1 or t["changes"].min() < 0 or t["changes"][:, 1].max() >= t["frames"]:
+            raise ValueError("first-person hand has impossible pictures")
+    hand["shine"] = z.read(hand["glint"]) if "glint" in hand else None
+    for p in hand["pieces"]:
+        keys = np.frombuffer(data, row, p["rows"], at); at += keys.nbytes
+        p["step"], p["value"] = keys["step"].astype(int), keys["value"].astype(float)
+        if len(keys) and (np.diff(p["step"]) < 1).any() or not np.isfinite(p["value"]).all() or not there[p["step"]].all():
+            raise ValueError("first-person hand has impossible poses")
+        p["meshes"] = {"default" if m is p else m_name: _hand_mesh(m, len(hand["textures"]), p["flags"])
+                       for m_name, m in (p["models"].items() if "models" in p else [("default", p)])}
+        if p["kind"] not in SHOW or "models" in p and hand["model"] not in p["meshes"]:
+            raise ValueError("first-person hand has an unknown part")
+    return hand
+
+
+def _hand_mesh(m, textures, flags):
+    mesh = {"xyz": np.array(m["xyz"], float).reshape(-1, 4, 3), "uv": np.array(m["uv"], float).reshape(-1, 4, 2),
+            "rgb": np.array(m["rgb"], int).reshape(-1, 4), "texture": np.array(m["texture"], int)}
+    if flags & GLINT and "glintUv" in m:
+        mesh["glint"] = np.array(m["glintUv"], float).reshape(-1, 4, 2)
+    across = np.cross(mesh["xyz"][:, 2] - mesh["xyz"][:, 0], mesh["xyz"][:, 3] - mesh["xyz"][:, 1])
+    mesh["normal"] = np.array(m["normal"], float).reshape(-1, 3) if "normal" in m else across / np.maximum(np.linalg.norm(across, axis=1), 1e-12)[:, None]
+    if "glint" in mesh:  # the shine is drawn once for each layer lying on the same spot, as on potions, each with its own pattern
+        size = np.linalg.norm(across, axis=1)
+        facing, middle = across / np.maximum(size, 1e-12)[:, None], mesh["xyz"].mean(1)
+        low, high = mesh["xyz"].min(1) - 0.005, mesh["xyz"].max(1) + 0.005
+        same = (facing @ facing.T > 0.999) & (np.abs((middle[:, None] - middle[None]) @ facing[:, :, None])[..., 0] < 0.005)
+        same &= (middle[:, None] > low).all(2) & (middle[:, None] < high).all(2) & (size > 1e-9)
+        np.fill_diagonal(same, False)
+        own, points = mesh["glint"], np.concatenate([mesh["xyz"], np.ones((len(size), 4, 1))], 2)
+        for k in range(same.sum(1).max()):  # k: the further layers
+            others = [np.flatnonzero(row) for row in same]
+            mesh[f"glint{k + 2}"] = np.array([points[i] @ np.linalg.lstsq(points[o[k]], own[o[k]], rcond=None)[0] if len(o) > k else own[i]
+                                              for i, o in enumerate(others)])
+            mesh[f"layer{k + 2}"] = np.array([len(o) > k for o in others], float)
+    n = len(mesh["texture"])
+    if not n or any(len(v) != n for v in mesh.values()) or mesh["texture"].min() < 0 or mesh["texture"].max() >= textures:
+        raise ValueError("first-person hand has a broken mesh")
+    return mesh
 
 
 def _curves(owner, path, times, values, interpolation):
@@ -569,6 +662,341 @@ def first_person(first, collection, third, frame, smooth):
     return cam
 
 
+# ---- first-person arms and held items ----
+
+HAND_REACH = 0.17  # blocks: nothing solid is nearer to a player's eyes than 0.18. Much smaller would make 32-bit positions too coarse
+
+
+def _picture(name, png):
+    """A picture stored in the .blend."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "picture.png")
+        with open(path, "wb") as f:
+            f.write(png)
+        image = bpy.data.images.load(path)
+        image.name = name
+        image.pack()
+    image.filepath = image.filepath_raw = ""
+    return image
+
+
+def _hand_material(name, image, frames, frame_property, flags, cull, shine, layers, look):
+    mat = bpy.data.materials.new(name)
+    mat[MARK] = "HAND"
+    mat.use_nodes = True
+    tree = mat.node_tree
+    tree.nodes.clear()
+    n = _Nodes(tree)
+    texture = n.new("ShaderNodeTexImage", image=image, interpolation="Closest", extension="EXTEND")
+    texture.name = "Picture"
+    if frames > 1:  # the pictures are below each other; an object property says which one shows
+        uv, place = n.new("ShaderNodeSeparateXYZ"), n.new("ShaderNodeCombineXYZ")
+        n.feed(uv.inputs[0], n.new("ShaderNodeUVMap", uv_map="UVMap").outputs[0])
+        n.feed(place.inputs[0], uv.outputs[0])
+        down = n.math("ADD", n.math("SUBTRACT", 1.0, uv.outputs[1]), n.attribute(frame_property).outputs["Fac"])
+        n.feed(place.inputs[1], n.math("SUBTRACT", 1.0, n.math("DIVIDE", down, float(frames))))
+        n.feed(texture.inputs[0], place.outputs[0])
+    tint, output = n.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name="mc_tint").outputs["Color"], n.new("ShaderNodeOutputMaterial")
+    alpha = texture.outputs["Alpha"]
+    if cull:
+        alpha = n.math("MULTIPLY", alpha, n.math("SUBTRACT", 1.0, n.new("ShaderNodeNewGeometry").outputs["Backfacing"]))
+    if not look:  # for the user's own lamps
+        shader = n.new("ShaderNodeBsdfPrincipled")
+        shader.inputs["Roughness"].default_value = 1
+        shader.inputs["Specular IOR Level"].default_value = 0
+        both = n.new("ShaderNodeCombineColor")
+        for i, (c, t) in enumerate(zip(n.split(texture.outputs["Color"]), n.split(tint))):
+            n.feed(both.inputs[i], n.linear(n.math("MULTIPLY", n.srgb(c), t)))
+        n.feed(shader.inputs["Base Color"], both.outputs[0])
+        n.feed(shader.inputs["Alpha"], alpha)
+        n.feed(output.inputs["Surface"], shader.outputs[0])
+        return mat
+    group = n.new("ShaderNodeGroup", node_tree=_entity_group(flags & (GLOW | FLAT | HALF) | NO_TINT | HAND))
+    n.feed(group.inputs[0], texture.outputs["Color"])
+    n.feed(group.inputs[1], tint)
+    color = group.outputs[0]
+    if shine:  # the game draws the item twice more with a moving purple picture and adds its square
+        total = [n.srgb(c) for c in n.split(color)]
+        light = [1.0] * 3 if flags & GLOW else n.split(n.attribute("mc_light").outputs["Color"])
+        for layer in range(1, layers + 1):
+            uv, there = n.new("ShaderNodeSeparateXYZ"), None
+            n.feed(uv.inputs[0], n.new("ShaderNodeUVMap", uv_map="Shine" + (str(layer) if layer > 1 else "")).outputs[0])
+            v = n.math("SUBTRACT", 1.0, uv.outputs[1])  # the game counts from the top
+            if layer > 1:
+                there = n.new("ShaderNodeAttribute", attribute_type="GEOMETRY", attribute_name=f"mc_layer{layer}").outputs["Fac"]
+            for angle, period in ((-50, 3000.0), (10, -4873.0)):
+                c, s, place = math.cos(math.radians(angle)), math.sin(math.radians(angle)), n.new("ShaderNodeCombineXYZ")
+                x = n.math("SUBTRACT", n.math("MULTIPLY", uv.outputs[0], 8 * c), n.math("MULTIPLY", v, 8 * s))
+                y = n.math("ADD", n.math("MULTIPLY", uv.outputs[0], 8 * s), n.math("MULTIPLY", v, 8 * c))
+                n.feed(place.inputs[0], n.math("ADD", x, n.math("DIVIDE", n.attribute("mc_time").outputs["Fac"], period)))
+                n.feed(place.inputs[1], n.math("SUBTRACT", 1.0, y))
+                moving = n.new("ShaderNodeTexImage", image=shine, interpolation="Linear", extension="REPEAT")
+                n.feed(moving.inputs[0], place.outputs[0])
+                for i, (g, purple) in enumerate(zip(n.split(moving.outputs["Color"]), (128 / 255, 64 / 255, 204 / 255))):
+                    g = n.math("MULTIPLY", n.math("MULTIPLY", n.srgb(g), purple), light[i])
+                    g = n.math("MULTIPLY", g, g)
+                    total[i] = n.math("ADD", total[i], n.math("MULTIPLY", g, there) if there else g, clamp=True)
+        both = n.new("ShaderNodeCombineColor")
+        for i, c in enumerate(total):
+            n.feed(both.inputs[i], n.linear(c))
+        color = both.outputs[0]
+    clear, mix = n.new("ShaderNodeBsdfTransparent"), n.new("ShaderNodeMixShader")
+    n.feed(mix.inputs[0], alpha)
+    n.feed(mix.inputs[1], clear.outputs[0])
+    n.feed(mix.inputs[2], _shader(n, color, False))
+    n.feed(output.inputs["Surface"], mix.outputs[0])
+    mat.cycles.emission_sampling = "NONE"
+    return mat
+
+
+def _build_mesh(name, m, materials):
+    points, index = np.unique(np.round(m["xyz"].reshape(-1, 3), 6), axis=0, return_inverse=True)
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(points.tolist(), [], index.reshape(-1, 4).tolist())
+    # Quads without area stay, so that corners and colours keep the order of the file
+    for key in m:
+        if key == "uv" or key.startswith("glint"):
+            uv = m[key].reshape(-1, 2) * (1, -1) + (0, 1)
+            mesh.uv_layers.new(name="UVMap" if key == "uv" else key.replace("glint", "Shine")).data.foreach_set("uv", uv.astype(np.float32).ravel())
+    rgb = m["rgb"].reshape(-1)
+    tint = np.stack([rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, np.full(len(rgb), 255)], 1) / 255
+    mesh.attributes.new("mc_tint", "FLOAT_COLOR", "CORNER").data.foreach_set("color", tint.astype(np.float32).ravel())
+    mesh.attributes.new("mc_normal", "FLOAT_VECTOR", "FACE").data.foreach_set("vector", m["normal"].astype(np.float32).ravel())
+    for key in [k for k in m if k.startswith("layer")]:
+        mesh.attributes.new("mc_" + key, "FLOAT", "FACE").data.foreach_set("value", m[key].astype(np.float32))
+    used = list(dict.fromkeys(m["texture"].tolist()))
+    for t in used:
+        mesh.materials.append(materials[t])
+    mesh.polygons.foreach_set("material_index", [used.index(t) for t in m["texture"]])
+    mesh.update()
+    return mesh
+
+
+def _move(owner, path, times, values, interpolation, step=False):
+    """Keyframes only where something changes. values: one row per channel."""
+    values = np.atleast_2d(np.asarray(values, float))
+    same = (values[:, 1:] == values[:, :-1]).all(0)
+    prop, width = path[2:-2] if path.startswith("[") else None, len(values)
+    if same.all():
+        first = values[:, 0].tolist() if width > 1 else float(values[0, 0])
+        if prop:
+            owner[prop] = first
+        else:
+            setattr(owner, path, first)
+        return
+    keep = np.ones(len(times), bool)
+    if step:
+        keep[1:] = ~same
+    else:  # a key between two equal ones says nothing
+        keep[1:-1] = ~(same[1:] & same[:-1]) | (interpolation[1:-1] == 0) | (interpolation[:-2] == 0)
+    if prop:
+        owner[prop] = values[:, 0].tolist() if width > 1 else float(values[0, 0])
+    _curves(owner, path, times[keep], values[:, keep], np.zeros(keep.sum(), np.int32) if step else interpolation[keep])
+
+
+def _hand_switch(cam, number, kind):
+    """Shows a part only through its own camera and only while its switch on that camera is on. Saved in the .blend."""
+    tree = bpy.data.node_groups.new(f"First person: show {kind}s", "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    source, switch, sink = (tree.nodes.new(k) for k in ("NodeGroupInput", "GeometryNodeSwitch", "NodeGroupOutput"))
+    switch.input_type = "GEOMETRY"
+    tree.links.new(source.outputs[0], switch.inputs["True"])
+    tree.links.new(switch.outputs[0], sink.inputs[0])
+    driver = switch.inputs["Switch"].driver_add("default_value").driver
+    driver.type = "SCRIPTED"
+    camera = driver.variables.new()
+    camera.name, camera.type = "camera", "CONTEXT_PROP"
+    camera.targets[0].context_property = "ACTIVE_SCENE"
+    camera.targets[0].data_path = f'camera["{FIRST}"]'
+    camera.targets[0].use_fallback_value, camera.targets[0].fallback_value = True, 0
+    for name, prop in [("on", SHOW[kind])] + ([("arm", SHOW["arm"])] if kind == "sleeve" else []):
+        v = driver.variables.new()
+        v.name, v.type = name, "SINGLE_PROP"
+        v.targets[0].id, v.targets[0].data_path = cam, f'["{prop}"]'
+    driver.expression = f"camera == {number} and on" + (" and arm" if kind == "sleeve" else "")
+    tree[FIRST] = number
+    return tree
+
+
+def first_person_hand(hand, first, cam, collection, frame, smooth, look, arms, items):
+    """Adds the arms and held items as separate objects on the first-person camera, as the game drew them.
+
+    The game draws the hand with a field of view of its own, over everything else. Here it is stretched by the difference and
+    made small and near, which looks the same through the camera and keeps it in front of walls. The world is not changed."""
+    steps, rows = hand["betweenSteps"], hand["rows"]
+    pieces = [p for p in hand["pieces"] if (items if p["kind"] == "item" else arms) and len(p["step"])]
+    if not pieces:
+        return None
+    every = 1 if smooth else steps
+    n = min(len(rows), len(first["rows"]))
+    stretch = np.full(len(rows), np.nan)
+    stretch[:n] = np.tan(np.radians(first["rows"][:n, 7]) / 2) / np.tan(np.radians(rows[:n, 0]) / 2)
+    index = np.arange(0, len(rows), every)
+    index = index[~np.isnan(stretch[index])]
+    if not len(index):
+        return None
+    reach = 1e-6
+    for p in pieces:
+        mesh = np.concatenate([m["xyz"].reshape(-1, 3) for m in p["meshes"].values()])
+        box = np.array(np.meshgrid(*zip(mesh.min(0), mesh.max(0)))).reshape(3, -1)  # its 8 corners
+        w, x, y, z = p["value"][:, 3:7].T / np.linalg.norm(p["value"][:, 3:7], axis=1)
+        turn = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                         [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                         [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]]).transpose(2, 0, 1)
+        corners = turn @ (box[None] * p["value"][:, 7:, None]) + p["value"][:, :3, None]
+        corners[:, :2] *= stretch[p["step"], None, None]
+        reach = max(reach, np.nanmax(np.linalg.norm(corners, axis=1)))
+    small = min(1.0, HAND_REACH / reach)
+    own = bpy.data.collections.new("First-Person Hand")
+    collection.children.link(own)
+    root = bpy.data.objects.new("First-Person Hand", None)
+    own.objects.link(root)
+    root.parent, root.empty_display_size = cam, 0.2
+    ones = np.where(np.diff(index, append=index[-1] + every) > every, 0, 1).astype(np.int32)
+    k = np.round(stretch[index], 7)
+    _move(root, "scale", frame(index / steps), (k * small, k * small, np.full(len(k), small)), ones)
+    cam.data.clip_start *= small  # the game cuts the hand off at the same place
+
+    shine = _picture("enchanted_item_glint", hand["shine"]) if hand["shine"] else None
+    images, materials, number = {}, {}, cam[FIRST]
+    for kind in SHOW:
+        cam[SHOW[kind]] = True
+    worn = [p.get("worn", True) for p in pieces if p["kind"] == "sleeve"]
+    cam[SHOW["sleeve"]] = not worn or any(worn)
+    switches, light = {}, np.round(rows[:, 1:4], 4)
+    for p in pieces:
+        use = p["step"][p["step"] % every == 0]
+        if not len(use):  # only there between two samples
+            continue
+        value = p["value"][p["step"] % every == 0]
+
+        layers = max(sum(key.startswith("glint") for key in m) for m in p["meshes"].values())
+
+        def material(t):
+            key = t, p["flags"], p["cull"], "models" in p, layers
+            if key not in materials:
+                picture = hand["textures"][t]
+                name = os.path.basename(picture["file"])[:-4]
+                if t not in images:
+                    images[t] = _picture(name, picture["png"])
+                materials[key] = _hand_material("Hand " + name, images[t], picture["frames"], f"mc_frame_{t}", p["flags"], p["cull"],
+                                                shine if p["flags"] & GLINT else None, layers, look)
+            return materials[key]
+
+        name = {"item": "Held "}.get(p["kind"], "First-Person ") + (p["name"] if p["kind"] == "item" else p["name"].replace("_", " ").title())
+        meshes = {}
+        for model, m in p["meshes"].items():
+            meshes[model] = _build_mesh(name + (" slim" if model == "slim" else ""), m, {t: material(t) for t in set(m["texture"].tolist())})
+        obj = bpy.data.objects.new(name, meshes[hand["model"]] if "models" in p else meshes["default"])
+        own.objects.link(obj)
+        obj.parent = root
+        if "models" in p:
+            for model, mesh in meshes.items():
+                obj[MODELS[model]] = mesh
+        obj.rotation_mode = "QUATERNION"
+        obj.visible_shadow = obj.visible_diffuse = obj.visible_glossy = False
+        times = frame(use / steps)
+        run = np.where(np.diff(use, append=use[-1] + every) > every, 0, 1).astype(np.int32)
+        _move(obj, "location", times, value[:, :3].T, run)
+        _move(obj, "rotation_quaternion", times, value[:, 3:7].T, run)
+        _move(obj, "scale", times, value[:, 7:].T, run)
+        _move(obj, '["mc_light"]', times, light[use].T, run, step=True)
+        _move(obj, '["mc_stretch"]', times, np.round(stretch[use], 7), run)
+        obj["mc_overlay"], obj["mc_overlay_amount"] = [0.0, 0.0, 0.0], 0.0
+        if p["flags"] & GLINT:
+            _move(obj, '["mc_time"]', times, rows[use, 4], run)
+        for t in {t for m in p["meshes"].values() for t in m["texture"].tolist()}:
+            picture = hand["textures"][t]
+            if picture["frames"] > 1:
+                at = np.searchsorted(picture["changes"][:, 0], use, side="right") - 1
+                _move(obj, f'["mc_frame_{t}"]', times, picture["changes"][np.maximum(at, 0), 1], run, step=True)
+        gone = [(use[0], True)] + [s for i in np.flatnonzero(run == 0) for s in ((use[i] + every, False), (use[i + 1], True))]
+        if use[0] > 0:
+            gone.insert(0, (0, False))
+        if use[-1] + every < len(rows):
+            gone.append((use[-1] + every, False))
+        shown = np.array(gone, int)
+        for path in ("hide_render", "hide_viewport"):
+            if len(shown) > 1:
+                _curves(obj, path, frame(shown[:, 0] / steps), [1 - shown[:, 1]], np.zeros(len(shown), np.int32))
+        if p["kind"] not in switches:
+            switches[p["kind"]] = _hand_switch(cam, number, p["kind"])
+        obj.modifiers.new("Only in first person", "NODES").node_group = switches[p["kind"]]
+    return root
+
+
+def _arms(cam):
+    """The arms and sleeves on this first-person camera."""
+    return [o for root in cam.children for o in root.children if o.type == "MESH" and any(m in o for m in MODELS.values())]
+
+
+def _full_skin(path):
+    """Reads a skin picture like the game does. Returns its size, pixels with the first row on top, and the arm width it is made for."""
+    image = bpy.data.images.load(path)
+    try:
+        w, h = image.size
+        if w < 64 or w % 64 or h not in (w, w // 2):
+            raise SetupError(f"This is not a Minecraft skin: {w} x {h} pixels instead of 64 x 64" if w and h else "Blender cannot read this picture")
+        image.alpha_mode = "CHANNEL_PACKED"
+        pixels = np.empty(w * h * 4, np.float32)
+        image.pixels.foreach_get(pixels)
+    finally:
+        bpy.data.images.remove(image)
+    pixels, k = pixels.reshape(h, w, 4)[::-1].copy(), w // 64
+    part = lambda x, y, x2, y2: (slice(y * k, y2 * k), slice(x * k, x2 * k))
+    if h < w:  # old skins have one arm for both sides, which the game mirrors
+        pixels = np.concatenate([pixels, np.zeros_like(pixels)])
+        for to, source, size in ((36, 44, (4, 4)), (40, 48, (4, 4))):
+            pixels[part(to, 48, to + 4, 52)] = pixels[part(source, 16, source + 4, 20)][:, ::-1]
+        for to, source in ((32, 48), (36, 44), (40, 40), (44, 52)):
+            pixels[part(to, 52, to + 4, 64)] = pixels[part(source, 20, source + 4, 32)][:, ::-1]
+        slim = False
+    else:
+        slim = bool((pixels[part(54, 20, 56, 32)][..., 3] < 0.1).all())  # narrow arms leave these columns empty
+    pixels[..., 3] = pixels[..., 3] > 0.1
+    for area in ((40, 16, 56, 32), (32, 48, 48, 64)):  # under the sleeves nothing is ever see-through
+        pixels[part(*area)][..., 3] = 1
+    return pixels, "slim" if slim else "default"
+
+
+def set_arm_skin(cam, path=None, model="AUTO"):
+    """Puts a skin file on the first-person arms of this camera; without a file the skin from the recording comes back.
+
+    model: "AUTO" looks at the skin, "WIDE" and "SLIM" choose the arm width."""
+    arms = _arms(cam)
+    if not arms:
+        raise SetupError("This first-person camera has no arms. Export again with arms switched on")
+    materials = {s.material for o in arms for s in o.material_slots if s.material} | {
+        s for o in arms for m in MODELS.values() if m in o for s in o[m].materials if s}
+    if path:
+        pixels, fits = _full_skin(bpy.path.abspath(path))
+        image = bpy.data.images.new(os.path.splitext(os.path.basename(path))[0], pixels.shape[1], pixels.shape[0], alpha=True)
+        image.alpha_mode = "CHANNEL_PACKED"
+        image.pixels.foreach_set(pixels[::-1].ravel())
+        image.update()
+        image.pack()
+    for mat in materials:
+        node = mat.node_tree.nodes.get("Picture")
+        if not node:
+            continue
+        if SKIN not in mat:
+            mat[SKIN] = node.image
+            mat[SKIN + "_model"] = next(k for k, m in MODELS.items() if arms[0].get(m) == arms[0].data)
+        node.image = image if path else mat[SKIN]
+        if not path:
+            fits = mat[SKIN + "_model"]
+    if model != "AUTO":
+        fits = "slim" if model == "SLIM" else "default"
+    for o in arms:
+        if MODELS[fits] in o:
+            o.data = o[MODELS[fits]]
+    if path:
+        cam[SHOW["sleeve"]] = True
+        cam.update_tag()
+    return fits
+
+
 def _pair(scene):
     """(first-person camera, path camera) of the replay in use, or None"""
     pairs = [(o, o.get(OTHER)) for o in scene.objects if o.type == "CAMERA" and FIRST in o]
@@ -635,12 +1063,13 @@ def _materials(entities):
     return [m for m in used if m in own or not m.name.startswith("ent_")]
 
 
-def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first=True):
+def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first=True, arms=True, items=True):
     """Sets up the replay that was just imported from this file and returns its camera.
 
     look: show the light exported from the game. smooth: add the poses captured between the samples.
     shadows: "MINECRAFT" round blobs as in the game, "SUN" characters cast real shadows from a lamp, "NONE".
     first: add the first-person camera if the file has one; the camera of the path stays the scene's camera.
+    arms, items: also add that player's own arms and held items, if the file has them.
     Raises SetupError, before changing anything, if the file and the scene do not fit. report gets remarks as text.
     """
     if shadows not in {"MINECRAFT", "SUN", "NONE"}:
@@ -700,8 +1129,16 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first
     if first and replay["first"]:
         if replay["first"].get("newer"):
             report("The first-person camera in this file needs a newer version of this helper")
-        elif not first_person(replay["first"], empty.users_collection[0], cam, lambda sample: first_frame + sample * step, smooth):
-            report("The first-person player is never there in this file")
+        else:
+            times = lambda sample: first_frame + sample * step
+            eyes = first_person(replay["first"], empty.users_collection[0], cam, times, smooth)
+            if not eyes:
+                report("The first-person player is never there in this file")
+            elif replay["hand"] and (arms or items):
+                if replay["hand"].get("newer"):
+                    report("The first-person arms and items in this file need a newer version of this helper")
+                else:
+                    first_person_hand(replay["hand"], replay["first"], eyes, empty.users_collection[0], times, smooth, look, arms, items)
 
     # An open 3D view keeps its own copy of the scene. Without this, that copy lacks the new light values and characters
     # stay black until the file is opened again.
@@ -742,6 +1179,8 @@ class _Options:
     first_person: bpy.props.BoolProperty(name="First-person camera", default=True,
                                          description="Add a second camera with what one player saw. "
                                                      "Only files exported with a first-person camera have it")
+    arms: bpy.props.BoolProperty(name="Arms", default=True, description="Add the arms the player saw, as separate objects")
+    items: bpy.props.BoolProperty(name="Held items", default=True, description="Add the items the player held, as separate objects")
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -762,7 +1201,8 @@ class _Options:
         return {"FINISHED"}
 
     def set_up(self):
-        setup(self.filepath, self.look, self.shadows, self.smooth, lambda text: self.report({"WARNING"}, text), self.first_person)
+        setup(self.filepath, self.look, self.shadows, self.smooth, lambda text: self.report({"WARNING"}, text), self.first_person,
+              self.arms, self.items)
 
 
 class REPLAY189_OT_setup_camera(_Options, bpy.types.Operator):
@@ -846,6 +1286,45 @@ class REPLAY189_OT_remove_cuts(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class REPLAY189_OT_arm_skin(bpy.types.Operator):
+    """Put your own skin file on the first-person arms. Recordings do not contain the recorder's skin"""
+    bl_idname = "replay189.arm_skin"
+    bl_label = "Choose Arm Skin"
+    bl_options = {"REGISTER", "UNDO"}
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    filter_glob: bpy.props.StringProperty(default="*.png", options={"HIDDEN"})
+    model: bpy.props.EnumProperty(name="Arm width", items=(
+        ("AUTO", "As the skin", "Narrow arms if the skin is made for them"),
+        ("WIDE", "Wide", "Classic arms, 4 pixels wide"),
+        ("SLIM", "Slim", "Narrow arms, 3 pixels wide")))
+    reset: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        return "Use the skin the game showed in the recording again" if properties.reset else cls.__doc__
+
+    @classmethod
+    def poll(cls, context):
+        pair = _pair(context.scene)
+        return pair is not None and bool(_arms(pair[0]))
+
+    def invoke(self, context, event):
+        if self.reset:
+            return self.execute(context)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        try:
+            if not self.reset and not os.path.isfile(bpy.path.abspath(self.filepath)):
+                raise SetupError("Pick a skin file (.png)")
+            set_arm_skin(_pair(context.scene)[0], None if self.reset else self.filepath, self.model if not self.reset else "AUTO")
+        except (SetupError, RuntimeError) as e:  # RuntimeError: Blender cannot read the picture
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 class REPLAY189_PT_cameras(bpy.types.Panel):
     bl_idname = "REPLAY189_PT_cameras"
     bl_label = "Replay Cameras"
@@ -872,6 +1351,18 @@ class REPLAY189_PT_cameras(bpy.types.Panel):
             cut.first, cut.cut = first, True
         if shot:
             layout.operator(REPLAY189_OT_remove_cuts.bl_idname, icon="X")
+        cam, arms = pair[0], _arms(pair[0])
+        if SHOW["item"] not in cam:
+            return
+        layout.label(text="In first person show:")
+        row = layout.row(align=True)
+        for kind, text in (("arm", "Arms"), ("sleeve", "Sleeves"), ("item", "Items")):
+            row.prop(cam, f'["{SHOW[kind]}"]', text=text, toggle=True)
+        if arms:
+            row = layout.row(align=True)
+            row.operator(REPLAY189_OT_arm_skin.bl_idname, text="Arm skin...", icon="FILE_IMAGE")
+            if any(SKIN in s.material for o in arms for s in o.material_slots if s.material):
+                row.operator(REPLAY189_OT_arm_skin.bl_idname, text="", icon="LOOP_BACK").reset = True
 
 
 def _menu(self, context):
@@ -880,7 +1371,7 @@ def _menu(self, context):
 
 
 CLASSES = (REPLAY189_OT_setup_camera, REPLAY189_OT_import_replay, REPLAY189_OT_switch_camera, REPLAY189_OT_remove_cuts,
-           REPLAY189_PT_cameras)
+           REPLAY189_OT_arm_skin, REPLAY189_PT_cameras)
 HANDLERS = (bpy.app.handlers.frame_change_pre, _on_frame), (bpy.app.handlers.depsgraph_update_post, _on_change)
 
 

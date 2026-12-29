@@ -20,6 +20,8 @@ public final class ExportSettings {
     public boolean smooth = true;
     /** Id of the player whose first-person camera is exported too, or empty. */
     public String firstPerson = "";
+    /** With a first-person camera: also that player's own arms, and what they hold. */
+    public boolean arms = true, items = true;
     /** Where exports go; relative paths start in the game folder. */
     public String folder = "replay_exports";
 
@@ -44,6 +46,8 @@ public final class ExportSettings {
         s.shaded = !"none".equals(p.getProperty("shading", "").trim());
         s.smooth = !"20".equals(p.getProperty("poses", "").trim());
         if (p.getProperty("firstPerson", "").trim().matches("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) s.firstPerson = p.getProperty("firstPerson").trim();
+        s.arms = !"no".equals(p.getProperty("firstPersonArms", "").trim());
+        s.items = !"no".equals(p.getProperty("firstPersonItems", "").trim());
         if (!p.getProperty("folder", "").trim().isEmpty()) s.folder = p.getProperty("folder").trim();
         return s;
     }
@@ -54,12 +58,14 @@ public final class ExportSettings {
         p.setProperty("shading", shaded ? "minecraft" : "none");
         p.setProperty("poses", smooth ? "60" : "20");
         p.setProperty("firstPerson", firstPerson);
+        p.setProperty("firstPersonArms", arms ? "yes" : "no");
+        p.setProperty("firstPersonItems", items ? "yes" : "no");
         p.setProperty("folder", folder.replace('\\', '/'));
         File dir = file.getAbsoluteFile().getParentFile();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
         OutputStream out = new FileOutputStream(file);
         try {
-            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, firstPerson a player id or empty, folder with / between names");
+            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, firstPerson a player id or empty, firstPersonArms and firstPersonItems yes or no, folder with / between names");
         } finally {
             out.close();
         }

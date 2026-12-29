@@ -38,9 +38,9 @@ final class WorldTextures {
     }
 
     private final Minecraft mc = Minecraft.getMinecraft();
-    private final int width;
-    private final int height;
-    private final int[] atlas;
+    final int width;
+    final int height;
+    final int[] atlas;
     private final List<TextureAtlasSprite> sprites;
     private final Map<Long, TextureAtlasSprite> byUv = new HashMap<Long, TextureAtlasSprite>();
     private final Map<TextureAtlasSprite, Boolean> transparent = new HashMap<TextureAtlasSprite, Boolean>();
@@ -115,7 +115,21 @@ final class WorldTextures {
         return name;
     }
 
-    private TextureAtlasSprite spriteOf(float[] uv) {
+    /** All pictures of a sprite, or its only one. */
+    List<int[]> frames(TextureAtlasSprite s) {
+        List<int[]> out = new ArrayList<int[]>();
+        int w = s.getIconWidth(), h = s.getIconHeight();
+        if (s.hasAnimationMetadata() && s.getFrameCount() > 1) {
+            for (int i = 0; i < s.getFrameCount(); i++) out.add(s.getFrameTextureData(i)[0].clone());
+        } else {
+            int[] argb = new int[w * h];
+            for (int y = 0; y < h; y++) System.arraycopy(atlas, (s.getOriginY() + y) * width + s.getOriginX(), argb, y * w, w);
+            out.add(argb);
+        }
+        return out;
+    }
+
+    TextureAtlasSprite spriteOf(float[] uv) {
         return spriteAt((uv[0] + uv[2] + uv[4] + uv[6]) / 4, (uv[1] + uv[3] + uv[5] + uv[7]) / 4);
     }
 
