@@ -1,0 +1,14 @@
+#!/bin/bash
+# Packs the helper and runs its tests, each in an empty Blender profile: run_helper_tests.sh addon.zip a.replay b.replay pov.replay
+# a and b: two exports without a first-person camera; pov: one with it. The last test opens a Blender window for a minute.
+cd "$(dirname "$0")/.." || exit 1
+R=$(pwd -W); W="$R/test-data/helper"; addon=$1; a=$(cygpath -m "$(realpath "$2")"); b=$(cygpath -m "$(realpath "$3")"); pov=$(cygpath -m "$(realpath "$4")")
+B="C:/Program Files (x86)/Steam/steamapps/common/Blender/blender.exe"; mkdir -p "$W"; python tools/pack_helper.py "$W/helper.zip" > /dev/null
+P="${TMPDIR:-/tmp}/helper_tests_$$"; mkdir -p "$P"; P=$(cygpath -m "$P")
+part(){ local n=${1/:/_}; mkdir -p "$P/helper_test_$n"; BLENDER_USER_RESOURCES="$P/helper_test_$n" "$B" --background --python-exit-code 3 --python tools/test_helper.py -- "$1" "$W/helper.zip" "$addon" "$a" "$b" "$W/work_$n" > "$W/$n.txt" 2>&1; }
+part install & part render:NONE & wait; part render:MINECRAFT & part render:SUN & wait
+export BLENDER_USER_RESOURCES="$P/helper_test_install"  # has both add-ons installed now
+"$B" --python tools/test_helper_window.py -- "$a" "$W/window" > "$W/window_out.txt" 2>&1
+"$B" --python tools/test_first_person_window.py -- "$pov" "$W/window" >> "$W/window_out.txt" 2>&1
+for f in install render_NONE render_MINECRAFT render_SUN window/window window/first_person_window; do echo "== $f: $(grep -c ^PASS "$W/$f.txt") passed"; grep -E "^FAIL|SUMMARY|Traceback|Error" "$W/$f.txt" | head -8 | cut -c1-300; done
+rm -rf "$P"

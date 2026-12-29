@@ -55,6 +55,8 @@ public final class WorldRecorder implements IWorldAccess {
     final Map<BlockPos, List<Version>> changed = new LinkedHashMap<BlockPos, List<Version>>();
     final Set<Long> wanted = new LinkedHashSet<Long>();
     final Set<BlockPos> cameraCells = new HashSet<BlockPos>();
+    /** Blocks the first-person camera was in, and for how many samples. It does not change the world, only what is warned about. */
+    public final Map<BlockPos, Integer> firstPersonCells = new LinkedHashMap<BlockPos, Integer>();
     final Set<String> failed = new java.util.TreeSet<String>();
     /** Number of single block changes seen during the export. */
     public int changes;

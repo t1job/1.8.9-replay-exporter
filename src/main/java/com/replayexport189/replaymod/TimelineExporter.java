@@ -5,9 +5,11 @@ import com.replayexport189.ReplayExportMod;
 import com.replayexport189.capture.CameraCapture;
 import com.replayexport189.capture.EntityCapture;
 import com.replayexport189.capture.EntityWriter;
+import com.replayexport189.capture.FirstPersonCapture;
 import com.replayexport189.capture.FixedRandom;
 import com.replayexport189.capture.WorldMesher;
 import com.replayexport189.capture.WorldRecorder;
+import com.replayexport189.format.FirstPersonFile;
 import com.replayexport189.format.RecordingCheck;
 import com.replayexport189.format.ReplayArchive;
 import com.replaymod.core.mixin.MinecraftAccessor;
@@ -24,6 +26,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;
+import net.minecraft.util.BlockPos;
 import net.minecraft.util.Timer;
 import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.ModContainer;
@@ -40,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.FutureTask;
 
 /**
@@ -64,6 +68,9 @@ public final class TimelineExporter {
     private final boolean shaded;
     /** Capture steps per sample. The extra ones record the motion between two samples, for 60 poses per second. */
     public int steps = 3;
+    /** The player whose view is captured as a second camera, or null. The path's own camera is not affected. */
+    public UUID firstPerson;
+    private FirstPersonCapture eyes;
     private int step;
     /** Only tests change this: more samples show what the game draws between the exported ones. */
     public int rate = RATE;
@@ -153,6 +160,7 @@ public final class TimelineExporter {
             mc.displayGuiScreen(previous);
             throw e;
         }
+        if (firstPerson != null) eyes = new FirstPersonCapture(firstPerson);
         Player player = new Player();
         player.start(timeline);
         WorldRecorder world = null;
@@ -183,6 +191,11 @@ public final class TimelineExporter {
                 }
                 double[] at = camera.sample(mc, origin, step, steps, partial);
                 if (!between) world.sample(sample, mc.getRenderViewEntity(), at[0] + origin[0], at[1] + origin[1], at[2] + origin[2], partial);
+                if (eyes != null) {
+                    BlockPos cell = eyes.sample(mc, origin, partial);
+                    Integer n = world.firstPersonCells.get(cell);
+                    if (cell != null && !between) world.firstPersonCells.put(cell, n == null ? 1 : n + 1);
+                }
                 entities.sample(mc, origin, step, partial);
                 if (testListener != null && !between) testListener.onSample(sample, partial);
                 if (listener != null && !between) listener.onSample(sample, partial);
@@ -218,7 +231,7 @@ public final class TimelineExporter {
         for (int t = start % TICK; t <= start; t += TICK) {
             sender.sendPacketsTill(t);
             settle();
-            mc.runTick();
+            tick();
             progress.show("Step 1 of 3: Going to the start of the camera path", ExportScreen.clock(t) + " of " + ExportScreen.clock(start), t / (double) Math.max(1, start));
         }
         clock = first = start;
@@ -242,7 +255,7 @@ public final class TimelineExporter {
             ticks++;
             handler.getReplaySender().sendPacketsTill(first + ticks * TICK);
             settle();
-            mc.runTick();
+            tick();
         }
         timer.updateTimer(); // ReplayTimer: applies the timeline and sends the replay's packets
         // It adds up rounded fractions of a tick, which can move a tick to the next sample. Count from the start instead.
@@ -260,7 +273,12 @@ public final class TimelineExporter {
         if (step % steps == 0 && timer.renderPartialTicks != 0) between++;
         if (rest > 0) exactCamera(rest);
         settle();
-        for (int i = timer.elapsedTicks; i > 0; i--) mc.runTick();
+        for (int i = timer.elapsedTicks; i > 0; i--) tick();
+    }
+
+    private void tick() throws Exception {
+        if (eyes != null) eyes.tick(mc);
+        mc.runTick();
     }
 
     private double exactTime() {
@@ -336,6 +354,7 @@ public final class TimelineExporter {
         rigs.write(archive);
         WorldMesher mesher = new WorldMesher(world);
         mesher.write(archive, origin);
+        if (eyes != null) firstPerson(archive, rigs, mesher, total);
         Result r = new Result(archive.save(output));
         if (!r.file.equals(output)) r.warnings.add(output.getName() + " is in use by another program, so this export was saved as " + r.file.getName() + ".");
         for (String f : mesher.failures()) r.warnings.add("A block could not be exported: " + f);
@@ -354,7 +373,7 @@ public final class TimelineExporter {
         section(log, "NEVER EXPORTED by this version", Arrays.asList("name tags and the health number under them",
                 "the first-person arm and held item of a spectated player", "particles, block-breaking cracks, sky, clouds, fog",
                 "lightning's flash on the world, changes in the time of day, sounds"), "");
-        section(log, "DETAILS", Arrays.asList(
+        List<String> details = new ArrayList<String>(Arrays.asList(
                 total + " samples at " + RATE + " per second, " + archive.betweenPoses + " part poses between them"
                         + (steps > 1 ? " (shown only with the Blender helper)" : ""),
                 "recording from " + begin + " to " + clock + " ms; " + between + " samples lie between two game ticks",
@@ -363,7 +382,10 @@ public final class TimelineExporter {
                 mesher.specialBlocks + " special blocks, " + mesher.animatedTextures() + " animated textures",
                 world.changes + " block changes in " + mesher.timedMeshes + " timed meshes, " + mesher.lightMeshes + " meshes for changing light",
                 mesher.sealedBlocks + " blocks skipped because other blocks hide them completely, " + mesher.barriers + " because they are barriers",
-                "entities: " + rigs.counts + " with " + rigs.parts + " parts, captured in " + entities.nanos / 1000000 + " ms"), "");
+                "entities: " + rigs.counts + " with " + rigs.parts + " parts, captured in " + entities.nanos / 1000000 + " ms"));
+        if (eyes != null && eyes.poses() > 0) details.add("first-person camera: " + eyes.name() + ", " + eyes.poses() + " poses, captured in "
+                + eyes.nanos / 1000000 + " ms");
+        section(log, "DETAILS", details, "");
         for (String line : log) if (!line.isEmpty()) ReplayExportMod.LOGGER.info(line);
         try {
             StringBuilder text = new StringBuilder();
@@ -373,6 +395,28 @@ public final class TimelineExporter {
             r.warnings.add("The log file could not be written: " + e.getMessage());
         }
         return r;
+    }
+
+    /** The second camera goes into files of its own. Its limits are told instead of hidden. */
+    private void firstPerson(ReplayArchive archive, EntityWriter rigs, WorldMesher mesher, int total) {
+        if (eyes.poses() == 0) {
+            notes.add("The chosen first-person player is never there during this camera path, so there is no first-person camera.");
+            return;
+        }
+        archive.putExtra("firstPerson", 1);
+        archive.putJson(FirstPersonFile.JSON, eyes.info(RATE, steps, rigs.names(firstPerson)));
+        archive.putFile(FirstPersonFile.DATA, eyes.data());
+        String who = "First-person camera: ";
+        double away = eyes.missing() / (double) steps;
+        if (away >= 1) notes.add(who + eyes.name() + " is not there for " + seconds(away) + ". The camera waits where it was.");
+        if (mesher.firstPersonOutside > 0) notes.add(who + "it is outside the exported world for " + seconds(mesher.firstPersonOutside)
+                + ", where it sees no blocks. A larger world area helps.");
+        if (mesher.firstPersonClosed > 0) notes.add(who + "for " + seconds(mesher.firstPersonClosed)
+                + " it is in a closed room that the other camera cannot see into. The walls of that room are missing.");
+    }
+
+    private String seconds(double samples) {
+        return String.format(java.util.Locale.ROOT, "%.1f s", samples / rate);
     }
 
     private static void section(List<String> log, String title, List<String> lines, String none) {

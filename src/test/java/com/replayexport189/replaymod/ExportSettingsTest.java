@@ -31,6 +31,18 @@ public class ExportSettingsTest {
     }
 
     @Test
+    public void firstPersonPlayer() throws Exception {
+        File f = dir.newFile();
+        assertEquals("off without a choice", "", ExportSettings.load(f).firstPerson);
+        ExportSettings s = new ExportSettings();
+        s.firstPerson = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        s.save(f);
+        assertEquals("069a79f4-44e9-4726-a5be-fca90e38aaf5", ExportSettings.load(f).firstPerson);
+        Files.write(f.toPath(), "firstPerson=somebody".getBytes("UTF-8"));
+        assertEquals("", ExportSettings.load(f).firstPerson);
+    }
+
+    @Test
     public void badFilesLeaveTheDefaults() throws Exception {
         File f = dir.newFile();
         for (String text : new String[]{"", "radius=-4\nposes=many\nshading=\nfolder=", "folder=D:\\users\\new", "\u0000\u0001garbage=="}) {

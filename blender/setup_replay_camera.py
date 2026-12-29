@@ -3,12 +3,14 @@
 The official add-on (World Export 1.5.1) imports the world, the players and the camera path. This helper finishes the scene:
 - a real Blender camera on the path, with the recorded field of view; the spectated player is hidden from its own view
 - the poses captured between two samples, so motion has 60 poses per second instead of 20
+- a second camera with what one player saw, if the file was exported with a first-person camera
 - the light, shading, hurt flash and shadows of the game ("Minecraft look"; turn it off to light the scene yourself)
 It works beside the add-on and does not change it.
 
 Install: Edit > Preferences > Add-ons > Install from Disk, and pick the helper's .zip (or this file). Then use
     File > Import > Minecraft 1.8.9 Replay, ready to render     does everything in one step
     File > Import > Set Up Imported Minecraft 1.8.9 Replay      if you already imported the file with the add-on
+To switch between the two cameras or cut from one to the other: 3D view > sidebar (N) > Replay.
 Without installing: import with the add-on, open this file in the Text Editor, press Run Script, pick the same file.
 From a script: import this module and call setup(path).
 """
@@ -36,6 +38,8 @@ bl_info = {
 }
 TESTED = (5, 3)
 MARK = "replay189"  # custom property on everything that is already set up
+FIRST = "replay189_first_person"  # on each first-person camera: its number, which the hiding of that player's body looks for
+OTHER = "replay189_other_camera"  # on each first-person camera: the camera of the ReplayMod path
 
 
 class SetupError(RuntimeError):
@@ -445,12 +449,13 @@ def read_replay(path):
                 "between": z.read("between_samples.bin") if "between_samples.bin" in files else None,
                 "materials": {line[7:].strip() for f in files if f.endswith(".mtl")
                               for line in z.read(f).decode().splitlines() if line.startswith("newmtl ")},
+                "first": read_first_person(z, files),
             }
             fov = r["info"]["verticalFovDegrees"]
             if not fov or r["between"] and r["info"]["betweenSteps"] < 2:
                 raise ValueError("no camera samples")
             return r
-    except (zipfile.BadZipFile, zlib.error, EOFError, ValueError, KeyError, TypeError) as e:
+    except (zipfile.BadZipFile, zlib.error, EOFError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise SetupError(f"The file is damaged or incomplete ({e}). Copy or export it again") from e
     except OSError as e:
         raise SetupError(f"Cannot read the file: {e}") from e
@@ -477,6 +482,151 @@ def _find_import(replay):
     return best
 
 
+def read_first_person(z, files):
+    """The optional first-person camera as rows of x y z, rotation w x y z, field of view; NaN where the player is away."""
+    version = json.loads(z.read("extras.json")).get("firstPerson") if "extras.json" in files else None
+    if version is None:
+        return None
+    if version != 1:
+        return {"newer": True}
+    first = json.loads(z.read("first_person.json"))
+    rows = np.frombuffer(z.read("first_person.bin"), ">f8").astype(float)
+    if len(rows) != first["poses"] * 8 or first["betweenSteps"] < 1:
+        raise ValueError("first-person camera has the wrong length")
+    first["rows"] = rows = rows.reshape(-1, 8)
+    there = ~np.isnan(rows).any(1)
+    if not there.any() or not np.isfinite(rows[there]).all() or not ((rows[there, 7] > 0) & (rows[there, 7] < 180)).all():
+        raise ValueError("first-person camera has impossible values")
+    first["player"], first["hide"] = str(first["player"]), [str(n) for n in first["hide"]]
+    return first
+
+
+def _curves(owner, path, times, values, interpolation):
+    """Fast version of keyframe_insert for whole arrays; values: one row per channel."""
+    owner.keyframe_insert(path, frame=times[0])  # creates the action, its slot and the curves
+    data = owner.animation_data
+    curves = {c.array_index: c for c in data.action.layers[0].strips[0].channelbag(data.action_slot).fcurves if c.data_path == path}
+    for k, row in enumerate(values):
+        points = curves[k].keyframe_points
+        points.add(len(times) - len(points))
+        points.foreach_set("co", np.stack([times, row], 1).astype(np.float32).ravel())
+        points.foreach_set("interpolation", interpolation)
+        curves[k].update()
+
+
+def _hide_own_body(number, names):
+    """The game does not draw the player you look through. One switch follows the scene's camera, however it is changed: by
+    hand, by timeline markers or by a script. It is saved in the .blend and works without this helper."""
+    tree = bpy.data.node_groups.new("First person: hide own body", "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    source, switch, sink = (tree.nodes.new(k) for k in ("NodeGroupInput", "GeometryNodeSwitch", "NodeGroupOutput"))
+    switch.input_type = "GEOMETRY"
+    tree.links.new(source.outputs[0], switch.inputs["False"])
+    tree.links.new(switch.outputs[0], sink.inputs[0])
+    driver = switch.inputs["Switch"].driver_add("default_value").driver
+    driver.type = "SCRIPTED"
+    camera = driver.variables.new()
+    camera.name, camera.type = "camera", "CONTEXT_PROP"
+    camera.targets[0].context_property = "ACTIVE_SCENE"
+    camera.targets[0].data_path = f'camera["{FIRST}"]'
+    camera.targets[0].use_fallback_value, camera.targets[0].fallback_value = True, 0  # any other camera
+    driver.expression = f"camera == {number}"  # simple enough that Blender runs it without permission for scripts
+    tree[FIRST] = number
+    for name in names:
+        for rig in _rigs(name):
+            for part in rig.children_recursive:
+                if part.type == "MESH":
+                    part.modifiers.new("Hidden in first person", "NODES").node_group = tree
+
+
+def first_person(first, collection, third, frame, smooth):
+    """Adds the camera of one player. Nothing of the camera path is touched."""
+    steps, rows = first["betweenSteps"], first["rows"]
+    every = 1 if smooth else steps
+    index = np.arange(0, len(rows), every)
+    index = index[~np.isnan(rows[index, 0])]
+    if not len(index):
+        return None
+    times, rows = frame(index / steps), rows[index]
+    # Straight lines between poses, and no movement at all while the player is away
+    interpolation = np.where(np.diff(index, append=index[-1] + every) > every, 0, 1).astype(np.int32)
+    data = bpy.data.cameras.new("First-Person Camera")
+    data.sensor_fit, data.clip_start, data.clip_end = "VERTICAL", 0.05, 1000
+    cam = bpy.data.objects.new("First-Person Camera", data)
+    collection.objects.link(cam)
+    cam.rotation_mode = "QUATERNION"
+    # y up to z up, as the add-on does for the camera path
+    _curves(cam, "location", times, (rows[:, 0], -rows[:, 2], rows[:, 1]), interpolation)
+    _curves(cam, "rotation_quaternion", times, (rows[:, 3], rows[:, 4], -rows[:, 6], rows[:, 5]), interpolation)
+    lens = data.sensor_height / 2 / np.tan(np.radians(rows[:, 7]) / 2)
+    data.lens = lens[0]
+    if np.ptp(rows[:, 7]) > 1e-9:
+        _curves(data, "lens", times, [lens], interpolation)
+    number = 1 + max((t[FIRST] for t in bpy.data.node_groups if FIRST in t), default=0)
+    cam[FIRST], cam[OTHER], cam["player"] = number, third, first["player"]
+    _hide_own_body(number, first["hide"])
+    return cam
+
+
+def _pair(scene):
+    """(first-person camera, path camera) of the replay in use, or None"""
+    pairs = [(o, o.get(OTHER)) for o in scene.objects if o.type == "CAMERA" and FIRST in o]
+    return next((p for p in pairs if scene.camera in p), pairs[-1] if pairs else None)
+
+
+def _shot(scene):
+    """The timeline marker that sets the camera now; before the first one Blender uses the first one."""
+    cuts = sorted((m for m in scene.timeline_markers if m.camera), key=lambda m: m.frame)
+    return next((m for m in reversed(cuts) if m.frame <= scene.frame_current), cuts[0] if cuts else None)
+
+
+def _refresh():
+    """The 3D view does not notice by itself that another camera is in use. Renders do."""
+    for tree in bpy.data.node_groups:
+        if FIRST in tree:
+            tree.update_tag()
+
+
+def switch_camera(scene, camera, cut=False):
+    """Use this camera from here on. With cuts in the timeline: for the shot at the current frame.
+
+    cut: start a new shot at the current frame instead."""
+    shot, name = _shot(scene), "First person" if FIRST in camera else "Third person"
+    if cut:
+        if not shot and scene.camera and scene.frame_current > scene.frame_start:
+            old = scene.timeline_markers.new("First person" if FIRST in scene.camera else "Third person", frame=scene.frame_start)
+            old.camera = scene.camera
+        if not shot or shot.frame != scene.frame_current:
+            shot = scene.timeline_markers.new(name, frame=scene.frame_current)
+    if shot:
+        shot.camera, shot.name = camera, name
+    scene.camera = camera
+    _refresh()
+
+
+@bpy.app.handlers.persistent
+def _on_frame(scene, *_):
+    """Blender changes to the camera of a marker after it has updated the scene, one frame too late for the 3D view."""
+    if not bpy.app.is_job_running("RENDER") and any(FIRST in t for t in bpy.data.node_groups):
+        shot = _shot(scene)
+        if shot and scene.camera != shot.camera:
+            scene.camera = shot.camera
+            _refresh()
+
+
+_last = [None]
+
+
+@bpy.app.handlers.persistent
+def _on_change(scene, *_):
+    """The camera was chosen somewhere else, for example in the scene's properties."""
+    now = scene.name, scene.camera.name if scene.camera else None
+    if now != _last[0] and not bpy.app.is_job_running("RENDER"):
+        _last[0] = now
+        _refresh()
+
+
 def _materials(entities):
     """Materials of this import. The add-on does not keep the blocks of an import together (its World collection stays
     empty), but block materials are treated alike in every replay, and those of earlier imports are marked."""
@@ -485,11 +635,12 @@ def _materials(entities):
     return [m for m in used if m in own or not m.name.startswith("ent_")]
 
 
-def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print):
+def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first=True):
     """Sets up the replay that was just imported from this file and returns its camera.
 
     look: show the light exported from the game. smooth: add the poses captured between the samples.
     shadows: "MINECRAFT" round blobs as in the game, "SUN" characters cast real shadows from a lamp, "NONE".
+    first: add the first-person camera if the file has one; the camera of the path stays the scene's camera.
     Raises SetupError, before changing anything, if the file and the scene do not fit. report gets remarks as text.
     """
     if shadows not in {"MINECRAFT", "SUN", "NONE"}:
@@ -510,17 +661,17 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print):
         minecraft_look(replay["materials"], _materials(empty.users_collection[0]), info, entities, shadows == "SUN")
     empty[MARK] = "1.0.0"
     fov = info["verticalFovDegrees"]
-    first, last = empty.animation_data.action.frame_range
-    step = (last - first) / max(1, len(fov) - 1)
+    first_frame, last = empty.animation_data.action.frame_range
+    step = (last - first_frame) / max(1, len(fov) - 1)
     fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
     if len(fov) > 1 and abs(step - fps / info["samplesPerSecond"]) > 0.01 * step:
         report(f"The scene runs at {fps:g} frames per second, but the replay was imported for {step * info['samplesPerSecond']:g}. "
                "It will not play at normal speed")
     if entities and look:
-        entity_light(entities, lambda sample: first + sample * step, shadows)
+        entity_light(entities, lambda sample: first_frame + sample * step, shadows)
 
     if smooth and between:
-        smooth_motion(between, lambda sample: first + sample * step, info["betweenSteps"])
+        smooth_motion(between, lambda sample: first_frame + sample * step, info["betweenSteps"])
 
     data = bpy.data.cameras.new("Minecraft Camera")
     data.sensor_fit = "VERTICAL"
@@ -534,7 +685,7 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print):
     else:
         for i, f in enumerate(fov):
             data.angle_y = math.radians(f)
-            data.keyframe_insert("lens", frame=first + i * step)
+            data.keyframe_insert("lens", frame=first_frame + i * step)
         for curve in data.animation_data.action.layers[0].strips[0].channelbag(data.animation_data.action_slot).fcurves:
             curve.keyframe_points.foreach_set("interpolation", [1] * len(curve.keyframe_points))  # linear
 
@@ -544,7 +695,13 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print):
         for rig in _rigs(name) + _rigs(name + "_shadow"):
             for part in rig.children_recursive:
                 for a, b in _ranges(n is not None and re.sub(r"\.|\s", "_", n) == name for n in seen):
-                    _hide(part, first + a * step, first + b * step)
+                    _hide(part, first_frame + a * step, first_frame + b * step)
+
+    if first and replay["first"]:
+        if replay["first"].get("newer"):
+            report("The first-person camera in this file needs a newer version of this helper")
+        elif not first_person(replay["first"], empty.users_collection[0], cam, lambda sample: first_frame + sample * step, smooth):
+            report("The first-person player is never there in this file")
 
     # An open 3D view keeps its own copy of the scene. Without this, that copy lacks the new light values and characters
     # stay black until the file is opened again.
@@ -552,7 +709,7 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print):
         obj.update_tag()
     scene = bpy.context.scene
     scene.camera = cam
-    scene.frame_start, scene.frame_end = math.floor(first), math.ceil(last)
+    scene.frame_start, scene.frame_end = math.floor(first_frame), math.ceil(last)
     scene.frame_set(scene.frame_start)
     return cam
 
@@ -582,6 +739,10 @@ class _Options:
         ("SUN", "Sun", "Characters cast real shadows from a Sun lamp that you can turn"),
         ("NONE", "None", "No shadows")))
 
+    first_person: bpy.props.BoolProperty(name="First-person camera", default=True,
+                                         description="Add a second camera with what one player saw. "
+                                                     "Only files exported with a first-person camera have it")
+
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
@@ -601,7 +762,7 @@ class _Options:
         return {"FINISHED"}
 
     def set_up(self):
-        setup(self.filepath, self.look, self.shadows, self.smooth, lambda text: self.report({"WARNING"}, text))
+        setup(self.filepath, self.look, self.shadows, self.smooth, lambda text: self.report({"WARNING"}, text), self.first_person)
 
 
 class REPLAY189_OT_setup_camera(_Options, bpy.types.Operator):
@@ -639,26 +800,108 @@ class REPLAY189_OT_import_replay(_Options, bpy.types.Operator):
         self.set_up()
 
 
+class REPLAY189_OT_switch_camera(bpy.types.Operator):
+    """Look through this camera"""
+    bl_idname = "replay189.switch_camera"
+    bl_label = "Switch Replay Camera"
+    bl_options = {"REGISTER", "UNDO"}
+    first: bpy.props.BoolProperty(name="First person", options={"SKIP_SAVE"})
+    cut: bpy.props.BoolProperty(name="Start a new shot here", options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        who = "what the player saw" if properties.first else "the camera path made in ReplayMod"
+        if properties.cut:
+            return f"Cut to {who} at the current frame, with a marker in the timeline. What comes before stays as it is"
+        return f"Use {who}. If the timeline has cuts, only the shot at the current frame changes"
+
+    @classmethod
+    def poll(cls, context):
+        return _pair(context.scene) is not None
+
+    def execute(self, context):
+        camera = _pair(context.scene)[0 if self.first else 1]
+        if not camera or camera.name not in context.scene.objects:
+            self.report({"ERROR"}, "That camera is no longer in the scene")
+            return {"CANCELLED"}
+        switch_camera(context.scene, camera, self.cut)
+        if context.area and context.area.type == "VIEW_3D":
+            context.space_data.region_3d.view_perspective = "CAMERA"
+        return {"FINISHED"}
+
+
+class REPLAY189_OT_remove_cuts(bpy.types.Operator):
+    """Remove the timeline markers that switch between the replay's cameras. The current camera stays"""
+    bl_idname = "replay189.remove_cuts"
+    bl_label = "Remove Cuts"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return _pair(context.scene) is not None
+
+    def execute(self, context):
+        for m in [m for m in context.scene.timeline_markers if m.camera and m.camera in _pair(context.scene)]:
+            context.scene.timeline_markers.remove(m)
+        return {"FINISHED"}
+
+
+class REPLAY189_PT_cameras(bpy.types.Panel):
+    bl_idname = "REPLAY189_PT_cameras"
+    bl_label = "Replay Cameras"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Replay"
+
+    def draw(self, context):
+        scene, layout = context.scene, self.layout
+        pair = _pair(scene)
+        if not pair:
+            layout.label(text="No first-person camera here.")
+            layout.label(text="Choose a player when exporting,")
+            layout.label(text="then import that file.")
+            return
+        shot = _shot(scene)
+        layout.label(text="Player: " + str(pair[0].get("player", "?")), icon="USER")
+        layout.label(text="Camera of this shot:" if shot else "Camera:")
+        for name, first in (("Third person", False), ("First person", True)):
+            row = layout.row(align=True)
+            row.scale_y = 1.3
+            row.operator(REPLAY189_OT_switch_camera.bl_idname, text=name, depress=scene.camera == pair[0 if first else 1]).first = first
+            cut = row.operator(REPLAY189_OT_switch_camera.bl_idname, text="Cut here", icon="MARKER_HLT")
+            cut.first, cut.cut = first, True
+        if shot:
+            layout.operator(REPLAY189_OT_remove_cuts.bl_idname, icon="X")
+
+
 def _menu(self, context):
     self.layout.operator(REPLAY189_OT_import_replay.bl_idname, text="Minecraft 1.8.9 Replay, ready to render (.replay)")
     self.layout.operator(REPLAY189_OT_setup_camera.bl_idname)
 
 
-CLASSES = REPLAY189_OT_setup_camera, REPLAY189_OT_import_replay
+CLASSES = (REPLAY189_OT_setup_camera, REPLAY189_OT_import_replay, REPLAY189_OT_switch_camera, REPLAY189_OT_remove_cuts,
+           REPLAY189_PT_cameras)
+HANDLERS = (bpy.app.handlers.frame_change_pre, _on_frame), (bpy.app.handlers.depsgraph_update_post, _on_change)
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    for handlers, f in HANDLERS:
+        handlers.append(f)
     bpy.types.TOPBAR_MT_file_import.append(_menu)
 
 
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(_menu)
+    for handlers, f in HANDLERS:
+        handlers.remove(f)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
 
 
 if __name__ == "__main__":  # Run Script in the Text Editor
-    bpy.utils.register_class(REPLAY189_OT_setup_camera)
+    for c in CLASSES:
+        if c is not REPLAY189_OT_import_replay:
+            bpy.utils.register_class(c)
     bpy.ops.replay189.setup_camera("INVOKE_DEFAULT")

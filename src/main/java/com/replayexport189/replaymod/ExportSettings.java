@@ -18,6 +18,8 @@ public final class ExportSettings {
     public boolean shaded = true;
     /** 60 poses per second instead of 20. */
     public boolean smooth = true;
+    /** Id of the player whose first-person camera is exported too, or empty. */
+    public String firstPerson = "";
     /** Where exports go; relative paths start in the game folder. */
     public String folder = "replay_exports";
 
@@ -41,6 +43,7 @@ public final class ExportSettings {
         if (r != null) s.radius = r;
         s.shaded = !"none".equals(p.getProperty("shading", "").trim());
         s.smooth = !"20".equals(p.getProperty("poses", "").trim());
+        if (p.getProperty("firstPerson", "").trim().matches("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) s.firstPerson = p.getProperty("firstPerson").trim();
         if (!p.getProperty("folder", "").trim().isEmpty()) s.folder = p.getProperty("folder").trim();
         return s;
     }
@@ -50,12 +53,13 @@ public final class ExportSettings {
         p.setProperty("radius", "" + radius);
         p.setProperty("shading", shaded ? "minecraft" : "none");
         p.setProperty("poses", smooth ? "60" : "20");
+        p.setProperty("firstPerson", firstPerson);
         p.setProperty("folder", folder.replace('\\', '/'));
         File dir = file.getAbsoluteFile().getParentFile();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
         OutputStream out = new FileOutputStream(file);
         try {
-            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, folder with / between names");
+            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, firstPerson a player id or empty, folder with / between names");
         } finally {
             out.close();
         }

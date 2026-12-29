@@ -1,10 +1,10 @@
 #!/bin/bash
-# Run several checks at the same time, each with its own client: check_all.sh "name|samples" ...  (at most 3 at once)
+# Run several checks, each with its own client, as many at once as fit: check_all.sh "name|samples" ...
 cd "$(dirname "$0")/.." || exit 1
-mkdir -p test-data/logs; n=0; names=()
+. tools/slots.sh
+mkdir -p test-data/logs; names=()
 for a in "$@"; do
-  name=${a%%|*}; names+=("$name")
-  tools/check.sh "$name" "${a#*|}" > "test-data/logs/$name.txt" 2>&1 &
-  n=$((n + 1)); [ $((n % 3)) = 0 ] && wait
+  name=${a%%|*}; names+=("$name"); slot
+  tools/check.sh "$name" "${a#*|}" > "test-data/logs/$name.txt" 2>&1 & sleep 6
 done
 wait; for name in "${names[@]}"; do cat "test-data/logs/$name.txt"; done

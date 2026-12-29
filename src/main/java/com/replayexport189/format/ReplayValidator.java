@@ -58,6 +58,19 @@ public final class ReplayValidator {
                 for (String g : obj(e.getKey())) check(parts.contains(g), e.getKey() + ": mesh part " + g + " has no curve");
             }
         }
+        if (zip.getEntry("extras.json") != null && json("extras.json").has("firstPerson")) {
+            Set<String> names = new HashSet<String>();
+            for (Map.Entry<String, com.google.gson.JsonElement> e : json("entities.json").entrySet()) names.add(e.getKey());
+            firstPerson(names);
+        }
+    }
+
+    private void firstPerson(Set<String> entities) throws IOException {
+        JsonObject o = json(FirstPersonFile.JSON);
+        check(o.has("player") && o.get("samplesPerSecond").getAsInt() > 0 && o.get("betweenSteps").getAsInt() > 0, "first-person camera without player or rate");
+        for (com.google.gson.JsonElement e : o.getAsJsonArray("hide")) check(entities.contains(e.getAsString()), "first-person camera hides unknown " + e);
+        String problem = FirstPersonFile.problem(bytes(FirstPersonFile.DATA), o.get("poses").getAsInt());
+        check(problem == null, "first-person camera: " + problem);
     }
 
     private Set<String> anim(String entity) throws IOException {

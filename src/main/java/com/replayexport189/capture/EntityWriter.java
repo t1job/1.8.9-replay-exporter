@@ -57,6 +57,8 @@ public final class EntityWriter {
     /** Exported entities by type. */
     public final Map<String, Integer> counts = new TreeMap<String, Integer>();
     public int parts;
+    /** Names in the file by the key used while capturing, for players their id. */
+    private final Map<Object, List<String>> written = new HashMap<Object, List<String>>();
 
     public EntityWriter(EntityCapture capture, WorldRecorder world) {
         this.capture = capture;
@@ -66,7 +68,8 @@ public final class EntityWriter {
 
     public void write(ReplayArchive archive) throws IOException, IllegalAccessException {
         JsonObject entities = new JsonObject(), shadows = new JsonObject();
-        for (Track t : capture.tracks.values()) {
+        for (Map.Entry<Object, Track> track : capture.tracks.entrySet()) {
+            Track t = track.getValue();
             // What was only there between two samples cannot be shown in the format's time grid
             for (java.util.Iterator<Piece> i = t.pieces.iterator(); i.hasNext(); )
                 if (!i.next().matrices.anyWhole(steps)) i.remove();
@@ -91,7 +94,10 @@ public final class EntityWriter {
             }
             if (overlay.size() > 0) o.add("overlay", overlay);
             entities.add(name, o);
-            if (t.shadows.anyWhole(steps)) shadow(archive, t, name, shadows);
+            List<String> names = new ArrayList<String>();
+            names.add(name);
+            if (t.shadows.anyWhole(steps)) names.add(shadow(archive, t, name, shadows));
+            written.put(track.getKey(), names);
             Integer n = counts.get(t.type);
             counts.put(t.type, n == null ? 1 : n + 1);
         }
@@ -103,6 +109,12 @@ public final class EntityWriter {
         info.add("materials", flags);
         archive.putJson("entity_info.json", info);
         archive.putMaterials(MTL, materials.values());
+    }
+
+    /** @return the entities in the file that show this player: the body and its shadow */
+    public List<String> names(java.util.UUID player) {
+        List<String> names = written.get(player);
+        return names == null ? new ArrayList<String>() : names;
     }
 
     private static JsonArray row(int tick, double... v) {
@@ -560,7 +572,7 @@ public final class EntityWriter {
      * Minecraft's round shadow as its own object under the entity. Half strength is its usual darkness. The game mixes
      * display values, Blender mixes light, hence the power.
      */
-    private void shadow(ReplayArchive archive, Track t, String owner, JsonObject shadows) throws IOException {
+    private String shadow(ReplayArchive archive, Track t, String owner, JsonObject shadows) throws IOException {
         String material = "ent_shadow", file = "entities/shadow.png";
         if (files.add(file)) {
             int[][] image = pixels("minecraft:textures/misc/shadow.png");
@@ -588,6 +600,8 @@ public final class EntityWriter {
         mesh.group(CapturedEntity.ROOT);
         mesh.quad(material, new float[]{-r, 0, -r, -r, 0, r, r, 0, r, r, 0, -r}, new float[]{1, 1, 1, 0, 0, 0, 0, 1}, -1);
         e.setMesh(mesh);
-        shadows.add(archive.putEntity(owner + "_shadow", e), strength);
+        String name = archive.putEntity(owner + "_shadow", e);
+        shadows.add(name, strength);
+        return name;
     }
 }

@@ -127,6 +127,17 @@ public final class AutoExport {
                 ReplayExportMod.LOGGER.info("UI test: \"" + wrong[0] + "\", \"" + wrong[1] + "\" gives: " + dialog.message());
             }
             click(dialog.button(ExportScreen.MOTION));
+        } else if (uiTick == 142 && config.has("pov")) {
+            click(((ExportScreen) mc.currentScreen).button(ExportScreen.FIRST_PERSON));
+        } else if (uiTick == 144 && config.has("pov")) {
+            shot("ui_players");
+            PlayerScreen players = (PlayerScreen) mc.currentScreen;
+            players.pick(1);
+            click(players.button(0));
+            ExportScreen dialog = (ExportScreen) mc.currentScreen;
+            ReplayExportMod.LOGGER.info("UI test: first in the list is " + dialog.player().label());
+        } else if (uiTick == 147 && config.has("pov")) {
+            shot("ui_first_person");
         } else if (uiTick == 150) {
             shot("ui_20");
             ExportScreen dialog = (ExportScreen) mc.currentScreen;
@@ -237,6 +248,13 @@ public final class AutoExport {
         return timeline;
     }
 
+    /** @param name a player's name, or "recorder" */
+    private static ReplayPlayers.Entry player(ReplayHandler handler, String name) {
+        for (ReplayPlayers.Entry e : ReplayPlayers.read(handler.getReplayFile()))
+            if (name.equals("recorder") ? e.recorder : e.name.equals(name)) return e;
+        throw new IllegalArgumentException("No player " + name);
+    }
+
     private void export(ReplayHandler handler) throws Exception {
         SPTimeline timeline = timeline(handler);
         final File out = new File(config.get("out").getAsString());
@@ -247,6 +265,7 @@ public final class AutoExport {
         if (config.has("fov")) Minecraft.getMinecraft().gameSettings.fovSetting = config.get("fov").getAsFloat();
         if (config.has("bob")) Minecraft.getMinecraft().gameSettings.viewBobbing = config.get("bob").getAsBoolean();
         if (config.has("steps")) exporter.steps = config.get("steps").getAsInt();
+        if (config.has("pov")) exporter.firstPerson = player(handler, config.get("pov").getAsString()).id;
         final Set<Integer> shots = new HashSet<Integer>();
         if (config.has("screenshots")) {
             for (JsonElement e : config.getAsJsonArray("screenshots")) shots.add(e.getAsInt());

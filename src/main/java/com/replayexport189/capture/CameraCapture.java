@@ -43,6 +43,16 @@ public final class CameraCapture {
 
     /** @return camera position relative to origin */
     public double[] sample(Minecraft mc, int[] origin, int step, int steps, float partial) throws ReflectiveOperationException {
+        double[] p = pose(mc, origin, partial);
+        Entity e = mc.getRenderViewEntity();
+        if (step % steps == 0) spectating.add(e instanceof EntityPlayer && !(e instanceof CameraEntity) ? e.getName() : null);
+        entity.step(CapturedEntity.ROOT, step, steps, p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
+        if (step % steps == 0) fov.add(p[7]);
+        return new double[]{p[0], p[1], p[2]};
+    }
+
+    /** @return where the game would draw from now: x y z relative to origin, rotation w x y z, vertical field of view in degrees */
+    static double[] pose(Minecraft mc, int[] origin, float partial) throws ReflectiveOperationException {
         double[][] view;
         double[][] projection;
         GlState.pushAll();
@@ -54,7 +64,6 @@ public final class CameraCapture {
             GlState.popAll();
         }
         Entity e = mc.getRenderViewEntity();
-        if (step % steps == 0) spectating.add(e instanceof EntityPlayer && !(e instanceof CameraEntity) ? e.getName() : null);
         double[] base = {
                 e.lastTickPosX + (e.posX - e.lastTickPosX) * partial - origin[0],
                 e.lastTickPosY + (e.posY - e.lastTickPosY) * partial - origin[1],
@@ -64,9 +73,7 @@ public final class CameraCapture {
         for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) inverse[r][c] = view[c][r];
         for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) base[r] -= inverse[r][c] * view[c][3];
         double[] q = Quat.mul(Quat.fromMatrix(inverse), BLENDER_CAMERA);
-        entity.step(CapturedEntity.ROOT, step, steps, base[0], base[1], base[2], q[0], q[1], q[2], q[3]);
-        if (step % steps == 0) fov.add(Math.toDegrees(2 * Math.atan(1 / projection[1][1])));
-        return base;
+        return new double[]{base[0], base[1], base[2], q[0], q[1], q[2], q[3], Math.toDegrees(2 * Math.atan(1 / projection[1][1]))};
     }
 
     /** Remembers the sky colour at the start, for the helper script's background. */

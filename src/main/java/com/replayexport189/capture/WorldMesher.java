@@ -34,6 +34,8 @@ public final class WorldMesher {
     public int lightMeshes;
     public int sealedBlocks;
     public int specialBlocks;
+    /** Samples in which the first-person camera is outside the chosen area, or in a closed space that was left out. */
+    public int firstPersonOutside, firstPersonClosed;
 
     public WorldMesher(WorldRecorder rec) {
         this.rec = rec;
@@ -51,6 +53,10 @@ public final class WorldMesher {
     public void write(ReplayArchive archive, int[] origin) throws IOException {
         Map<BlockPos, List<WorldRecorder.Version>> specials = rec.specials();
         Reach reach = new Reach();
+        for (Map.Entry<BlockPos, Integer> e : rec.firstPersonCells.entrySet()) {
+            if (!isWanted(e.getKey())) firstPersonOutside += e.getValue();
+            else if (reach.closed(e.getKey())) firstPersonClosed += e.getValue();
+        }
         // region -> its columns, and still special blocks per region
         Map<BlockPos, List<BlockPos>> regionSpecials = new HashMap<BlockPos, List<BlockPos>>();
         Map<Long, TimeSpan> spans = new TreeMap<Long, TimeSpan>();
@@ -375,6 +381,11 @@ public final class WorldMesher {
 
         private boolean isOpen(int x, int y, int z) {
             return y >= h || y >= 0 && (!inside(x, y, z) || open.get(index(x - x0, y, z - z0)));
+        }
+
+        /** A space that nothing open leads to. The inside of a solid block does not count. */
+        boolean closed(BlockPos p) {
+            return queue == null && !isOpen(p.getX(), p.getY(), p.getZ()) && !world.getBlockState(p).getBlock().isOpaqueCube();
         }
 
         boolean visible(int x, int y, int z) {

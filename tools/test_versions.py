@@ -1,0 +1,48 @@
+"""Old and new files with the old and the new helper must give the same scene, apart from the first-person camera.
+
+blender --background --python-exit-code 3 --python tools/test_versions.py -- old_helper.py old.replay new.replay
+old_helper.py: setup_replay_camera.py of a release. The two files hold the same camera path; new.replay has a first-person camera too.
+"""
+import hashlib, importlib.util, os, sys
+import addon_utils, bpy
+import numpy as np
+
+old_helper, old_file, new_file = sys.argv[sys.argv.index('--') + 1:]
+here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def helper(p):
+    spec = importlib.util.spec_from_file_location('h', p); h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h); return h
+
+
+def scene(h, file):
+    bpy.ops.wm.read_homefile(use_empty=True); s = bpy.context.scene; s.render.fps, s.render.fps_base = 60, 1
+    addon_utils.extensions_refresh(); addon_utils.enable('bl_ext.user_default.worldexport_blender', default_set=False)
+    bpy.ops.worldexport.import_replay(filepath=os.path.abspath(file)); remarks = []; h.setup(os.path.abspath(file), report=remarks.append)
+    s = bpy.context.scene; res = {'': (s.camera.name, s.frame_start, s.frame_end, s.view_settings.view_transform)}; extra = []
+    for o in s.objects:
+        if o.name.startswith('First-Person'): extra.append(o.name); continue
+        d = hashlib.sha256(repr((o.type, o.parent and o.parent.name, [tuple(r) for r in o.matrix_basis], o.hide_render, o.hide_viewport, [m.type for m in o.modifiers if m.type != 'NODES'],
+                                 [s.material and s.material.name for s in o.material_slots], sorted((k, str(o[k])) for k in o.keys() if k.startswith('mc_')))).encode())
+        if o.type == 'MESH':
+            co = np.empty(len(o.data.vertices) * 3, np.float32); o.data.vertices.foreach_get('co', co); d.update(co.tobytes())
+        if o.type == 'CAMERA': d.update(repr((o.data.lens, o.data.clip_start, o.data.clip_end, o.data.sensor_fit)).encode())
+        for owner in (o, o.data):
+            a = getattr(owner, 'animation_data', None)
+            if a and a.action:
+                for c in a.action.layers[0].strips[0].channelbag(a.action_slot).fcurves:
+                    co = np.empty(len(c.keyframe_points) * 2, np.float32); c.keyframe_points.foreach_get('co', co); d.update(repr((c.data_path, c.array_index)).encode() + co.tobytes())
+        res[o.name] = d.hexdigest()
+    for m in bpy.data.materials:
+        if m.node_tree: res['material ' + m.name] = repr([(n.type, n.name) for n in m.node_tree.nodes])
+    return res, extra, remarks
+
+
+bad = 0; base = None
+for hname, h in (('1.0.0 helper', helper(os.path.abspath(old_helper))), ('new helper', helper(os.path.join(here, 'blender', 'setup_replay_camera.py')))):
+    for fname, f in (('1.0.0 file', old_file), ('new file', new_file)):
+        got, extra, remarks = scene(h, f); base = base or got
+        differ = [k for k in base.keys() | got.keys() if base.get(k) != got.get(k)]; want = ['First-Person Camera'] if hname[0] == 'n' and fname[0] == 'n' else []
+        ok = not differ and extra == want; bad += not ok
+        print('PASS' if ok else 'FAIL', hname, 'with', fname, '|', len(got) - 1, 'objects and materials, different:', differ[:3], '| added:', extra, '| remarks:', remarks, flush=True)
+print('SUMMARY', 'ALL PASSED' if not bad else 'FAILED'); sys.exit(2 if bad else 0)

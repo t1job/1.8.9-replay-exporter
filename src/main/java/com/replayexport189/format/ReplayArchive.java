@@ -43,6 +43,7 @@ public final class ReplayArchive {
     private final Map<String, byte[]> files = new TreeMap<String, byte[]>();
     private final JsonObject meta = new JsonObject();
     private final JsonObject world = new JsonObject();
+    private final JsonObject extras = new JsonObject();
     private final JsonObject entities = new JsonObject();
 
     /**
@@ -105,6 +106,11 @@ public final class ReplayArchive {
     public void putFile(String name, byte[] data) {
         report("Building the scene", -1);
         if (files.put(name, data.length < COMPRESS_ABOVE ? data : gzip(data)) != null) throw new IllegalStateException("Duplicate file " + name);
+    }
+
+    /** Lists an optional section and its own version in extras.json. Readers that do not know the file ignore it. */
+    public void putExtra(String section, int version) {
+        extras.addProperty(section, version);
     }
 
     public void putJson(String name, JsonElement json) {
@@ -236,6 +242,7 @@ public final class ReplayArchive {
             betweenBytes.writeTo(all);
             putFile("between_samples.bin", all.toByteArray());
         }
+        if (!extras.entrySet().isEmpty()) putJson("extras.json", extras);
         Map<String, byte[]> all = new TreeMap<String, byte[]>(files);
         all.put("meta.json", meta.toString().getBytes(UTF8));
         all.put("world.json", world.toString().getBytes(UTF8));

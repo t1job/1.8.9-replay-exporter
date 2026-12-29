@@ -22,7 +22,7 @@ import java.util.List;
 
 /** Asks for a file name and the options, then exports the current ReplayMod camera path. */
 public final class ExportScreen extends GuiScreen {
-    static final int EXPORT = 0, CANCEL = 1, SHADING = 2, MOTION = 3, FOLDER = 4;
+    static final int EXPORT = 0, CANCEL = 1, SHADING = 2, MOTION = 3, FOLDER = 4, FIRST_PERSON = 5;
     private static final int GREY = 0xA0A0A0, RED = 0xFF7070;
 
     private final ReplayHandler handler;
@@ -36,12 +36,16 @@ public final class ExportScreen extends GuiScreen {
     /** The existing file that the user has agreed to replace. */
     private String replace;
     private int top;
+    private List<ReplayPlayers.Entry> players;
+    private ReplayPlayers.Entry player;
 
     public ExportScreen(ReplayHandler handler) {
         this.handler = handler;
         settings = ExportSettings.load(settingsFile());
         typedRadius = "" + settings.radius;
         File dir = new File(settings.folder);
+        if (!settings.firstPerson.isEmpty()) // chosen last time; this may be another recording without that player
+            for (ReplayPlayers.Entry e : players()) if (e.id.toString().equals(settings.firstPerson)) player = e;
         folder = dir.isAbsolute() ? dir : new File(net.minecraft.client.Minecraft.getMinecraft().mcDataDir, settings.folder);
     }
 
@@ -65,9 +69,10 @@ public final class ExportScreen extends GuiScreen {
         buttonList.clear();
         buttonList.add(new GuiButton(EXPORT, x, top + 208, 98, 20, "Export"));
         buttonList.add(new GuiButton(CANCEL, x + 202, top + 208, 98, 20, "Cancel"));
-        buttonList.add(new GuiButton(SHADING, x, top + 76, 300, 20, ""));
-        buttonList.add(new GuiButton(MOTION, x, top + 114, 300, 20, ""));
+        buttonList.add(new GuiButton(SHADING, x, top + 76, 148, 20, ""));
+        buttonList.add(new GuiButton(MOTION, x + 152, top + 76, 148, 20, ""));
         buttonList.add(new GuiButton(FOLDER, x + 101, top + 208, 98, 20, "Open folder"));
+        buttonList.add(new GuiButton(FIRST_PERSON, x, top + 133, 300, 20, ""));
         labels();
     }
 
@@ -86,7 +91,8 @@ public final class ExportScreen extends GuiScreen {
 
     private void labels() {
         buttonList.get(SHADING).displayString = "Shading: " + (settings.shaded ? "as in Minecraft" : "none");
-        buttonList.get(MOTION).displayString = "Motion: " + (settings.smooth ? "60 poses per second" : "20 poses per second");
+        buttonList.get(MOTION).displayString = "Motion: " + (settings.smooth ? "60 poses/second" : "20 poses/second");
+        buttonList.get(FIRST_PERSON).displayString = "First-person camera: " + (player == null ? "off" : player.name);
         buttonList.get(EXPORT).displayString = replace == null ? "Export" : "Replace file";
     }
 
@@ -113,14 +119,16 @@ public final class ExportScreen extends GuiScreen {
         name.drawTextBox();
         radius.drawTextBox();
         drawString(fontRendererObj, settings.shaded ? "The game's own light. Blender needs no lamps."
-                : "Plain textures. You light the scene in Blender.", x, top + 99, GREY);
+                : "Plain textures. You light the scene in Blender.", x, top + 100, GREY);
         drawString(fontRendererObj, settings.smooth ? "Smoothest motion, but needs the Blender helper:"
-                : "Smaller and faster. Blender fills in between poses.", x, top + 137, GREY);
+                : "Smaller and faster. Blender fills in between poses.", x, top + 110, GREY);
         drawString(fontRendererObj, settings.smooth ? "without it, Blender shows 20 poses per second."
-                : "The Blender helper is still needed for camera and light.", x, top + 147, GREY);
-        drawString(fontRendererObj, "Saves to:", x, top + 164, GREY);
+                : "The Blender helper is still needed for camera and light.", x, top + 120, GREY);
+        drawString(fontRendererObj, player == null ? "Can add what one player sees as a second camera."
+                : "Adds this player's view as a second camera.", x, top + 156, GREY);
+        drawString(fontRendererObj, "Saves to:", x, top + 168, GREY);
         String path = folder.getAbsoluteFile().toPath().normalize().toString();
-        drawString(fontRendererObj, shorten(path, 248), x + 52, top + 164, 0xE0E0E0);
+        drawString(fontRendererObj, shorten(path, 248), x + 52, top + 168, 0xE0E0E0);
         int y = top + 180;
         for (String line : fontRendererObj.listFormattedStringToWidth(message.isEmpty() ? " " : message, 300)) {
             drawCenteredString(fontRendererObj, line, width / 2, y, RED);
@@ -183,8 +191,21 @@ public final class ExportScreen extends GuiScreen {
         if (button.id == MOTION) settings.smooth = !settings.smooth;
         if (button.id == CANCEL) mc.displayGuiScreen(null);
         if (button.id == FOLDER) open(folder);
+        if (button.id == FIRST_PERSON) mc.displayGuiScreen(new PlayerScreen(this, players()));
         if (button.id == EXPORT) export();
         labels();
+    }
+
+    private List<ReplayPlayers.Entry> players() {
+        return players != null ? players : (players = ReplayPlayers.read(handler.getReplayFile()));
+    }
+
+    ReplayPlayers.Entry player() {
+        return player;
+    }
+
+    void choose(ReplayPlayers.Entry p) {
+        player = p;
     }
 
     static void open(File folder) {
@@ -209,6 +230,7 @@ public final class ExportScreen extends GuiScreen {
         }
         replace = null;
         settings.radius = area;
+        settings.firstPerson = player == null ? "" : player.id.toString();
         try {
             settings.save(settingsFile());
         } catch (IOException e) {
@@ -224,6 +246,7 @@ public final class ExportScreen extends GuiScreen {
                 try {
                     TimelineExporter exporter = new TimelineExporter(handler, timeline.getTimeline(), out, settings.radius, settings.shaded);
                     exporter.steps = settings.smooth ? 3 : 1;
+                    exporter.firstPerson = player == null ? null : player.id;
                     result = done(exporter.run());
                 } catch (ProgressScreen.Cancelled e) {
                     ReplayExportMod.LOGGER.info("Export cancelled");
