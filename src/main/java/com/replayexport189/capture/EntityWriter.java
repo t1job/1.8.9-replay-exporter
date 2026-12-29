@@ -59,6 +59,8 @@ public final class EntityWriter {
     public int parts;
     /** Names in the file by the key used while capturing, for players their id. */
     private final Map<Object, List<String>> written = new HashMap<Object, List<String>>();
+    /** For the first-person view: how strong shadows are there, and what the game turns to the viewer. */
+    private final JsonObject eyesShadows = new JsonObject(), turning = new JsonObject();
 
     public EntityWriter(EntityCapture capture, WorldRecorder world) {
         this.capture = capture;
@@ -96,7 +98,7 @@ public final class EntityWriter {
             entities.add(name, o);
             List<String> names = new ArrayList<String>();
             names.add(name);
-            if (t.shadows.anyWhole(steps)) names.add(shadow(archive, t, name, shadows));
+            if (t.shadows.anyWhole(steps) || t.eyesShadows.anyWhole(steps)) names.add(shadow(archive, t, name, shadows));
             written.put(track.getKey(), names);
             Integer n = counts.get(t.type);
             counts.put(t.type, n == null ? 1 : n + 1);
@@ -156,6 +158,8 @@ public final class EntityWriter {
                     ? atlas.spriteName(p.first.geometry.uv) : p.first.surface.texture.equals(Draw.PLAIN) ? "line" : "shape";
             names.put(p, unique(used, parents.get(p) == null ? n : names.get(parents.get(p)) + "_" + n));
         }
+        JsonObject turns = new JsonObject();
+        for (Piece p : t.pieces) if (p.first.turning > 0) turns.addProperty(names.get(p), p.first.turning);
         ObjMesh mesh = new ObjMesh(MTL, t.name);
         for (Piece p : t.pieces) {
             String name = names.get(p);
@@ -186,7 +190,19 @@ public final class EntityWriter {
         }
         e.finishSteps(steps);
         e.setMesh(mesh);
-        return archive.putEntity(t.name, e);
+        String written = archive.putEntity(t.name, e);
+        if (!turns.entrySet().isEmpty()) turning.add(written, turns);
+        return written;
+    }
+
+    /** Adds to first_person.json what looks different from there than from the camera of the path. */
+    public void firstPerson(JsonObject o) {
+        if (!eyesShadows.entrySet().isEmpty()) o.add("shadows", eyesShadows);
+        if (turning.entrySet().isEmpty()) return;
+        o.add("turning", turning);
+        JsonArray views = new JsonArray();
+        for (int i = 0; i < capture.views.size(); i++) views.add(row(capture.views.step(i), capture.views.value(i)));
+        o.add("views", views);
     }
 
     private static double[] firstRoot(Track t) {
@@ -584,15 +600,19 @@ public final class EntityWriter {
             materials.put(material, new ReplayArchive.Material(material, file, true, f));
         }
         CapturedEntity e = new CapturedEntity();
-        JsonArray strength = new JsonArray();
-        double size = t.shadows.value(0)[0], last = -1;
-        for (int i = 0; i < t.shadows.size(); i++) {
-            int step = t.shadows.step(i);
-            double[] at = t.positions.get(step), v = t.shadows.value(i);
-            e.step(CapturedEntity.ROOT, step, steps, at[0], at[1] + v[1], at[2]);
+        JsonArray strength = new JsonArray(), eyesStrength = new JsonArray();
+        double size = (t.shadows.size() > 0 ? t.shadows : t.eyesShadows).value(0)[0], last = -1, eyesLast = -1;
+        for (int i = 0; i < t.positions.size(); i++) {
+            int step = t.positions.step(i);
+            double[] at = t.positions.value(i), v = t.shadows.get(step), w = t.eyesShadows.get(step);
+            if (v == null && w == null) continue;
+            e.step(CapturedEntity.ROOT, step, steps, at[0], at[1] + (v != null ? v : w)[1], at[2]);
             if (step % steps != 0) continue;
-            if (Math.abs(v[2] - last) > 0.002) strength.add(row(step / steps, v[2] * 2));
-            last = v[2];
+            double here = v == null ? 0 : v[2], there = w == null ? 0 : w[2];
+            if (Math.abs(here - last) > 0.002) strength.add(row(step / steps, here * 2));
+            last = here;
+            if (Math.abs(there - eyesLast) > 0.002) eyesStrength.add(row(step / steps, there * 2));
+            eyesLast = there;
         }
         e.finishSteps(steps);
         float r = (float) size;
@@ -602,6 +622,7 @@ public final class EntityWriter {
         e.setMesh(mesh);
         String name = archive.putEntity(owner + "_shadow", e);
         shadows.add(name, strength);
+        if (capture.eyes != null) eyesShadows.add(name, eyesStrength);
         return name;
     }
 }

@@ -48,6 +48,13 @@ public class ExportSettingsTest {
         s.items = false;
         s.save(f);
         assertTrue(ExportSettings.load(f).arms && !ExportSettings.load(f).items);
+        assertTrue("so does the world around the player", ExportSettings.load(f).around);
+        s.around = false;
+        s.save(f);
+        assertFalse(ExportSettings.load(f).around);
+        assertEquals("view", ExportScreen.added(false, false, false));
+        assertEquals("view and items", ExportScreen.added(false, true, false));
+        assertEquals("view, arms, items and world", ExportScreen.added(true, true, true));
     }
 
     @Test

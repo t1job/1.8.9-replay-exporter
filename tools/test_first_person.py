@@ -37,10 +37,11 @@ def scene_state(skip=()):
             a = getattr(d, 'animation_data', None)
             if a and a.action:
                 for c in a.action.layers[0].strips[0].channelbag(a.action_slot).fcurves:
+                    if c.data_path == '["mc_shadow_first"]': continue  # how strong the shadow is in first person; the pictures below show that nothing else uses it
                     co = np.empty(len(c.keyframe_points) * 2, np.float32); c.keyframe_points.foreach_get('co', co)
                     keys.append((c.data_path, c.array_index, co.tobytes(), tuple({p.interpolation for p in c.keyframe_points})))
         res[o.name] = (o.type, o.parent and o.parent.name, tuple(map(tuple, o.matrix_basis)), o.hide_render, o.hide_viewport, tuple(keys),
-                       tuple(m.type for m in o.modifiers if m.name != 'Hidden in first person'), tuple(s.material and s.material.name for s in o.material_slots),
+                       tuple(m.type for m in o.modifiers if m.name not in ('Hidden in first person', 'Turned to the viewer in first person')), tuple(s.material and s.material.name for s in o.material_slots),
                        o.type == 'CAMERA' and (o.data.lens, o.data.sensor_fit, o.data.clip_start, o.data.clip_end))
     s = bpy.context.scene; others = [m for m in bpy.data.materials if not m.name.startswith('Hand ')]
     return res, (s.camera.name, s.frame_start, s.frame_end, s.render.fps, s.view_settings.view_transform, len(others), len({n.image.name for m in others if m.node_tree for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image}))
@@ -116,11 +117,13 @@ if part == 'make':
     spec = importlib.util.spec_from_file_location('h', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'blender', 'setup_replay_camera.py'))
     h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h); h.register()
     fresh(); bpy.ops.worldexport.import_replay(filepath=path); h.setup(path, first=False); plain, settings = scene_state()
+    s = bpy.context.scene; at = [(e, s.frame_start + (s.frame_end - s.frame_start) * k // 4) for e in ('CYCLES', 'BLENDER_EEVEE') for k in (1, 2, 3)]; without = [picture('without', f, e) for e, f in at]
     check('without the option there is no second camera', not any(h.FIRST in o for o in bpy.context.scene.objects) and not h._pair(bpy.context.scene))
     fresh(); bpy.ops.worldexport.import_replay(filepath=path); third = h.setup(path); s = bpy.context.scene
     first = next(o for o in s.objects if h.FIRST in o); both, settings2 = scene_state(skip={first.name})
     differ = [n for n in plain.keys() | both.keys() if plain.get(n) != both.get(n)]
     check('everything else in the scene is the same as without it', not differ and settings == settings2 and s.camera == third, f'{len(plain)} objects, {sum(len(v[5]) for v in plain.values())} curves, differ: {differ[:3]}')
+    off = [same(picture('with', f, e), p) for (e, f), p in zip(at, without)]; check('the pictures of the other camera are the same as without it', max(off) == 0, f'{len(off)} pictures, {100 * max(off):.4f} % of values differ'); s.frame_set(s.frame_start)
     check('belongs to the chosen player', first['player'] == info['player'] and info['hide'] and all(n in s.objects for n in info['hide']), (info['player'], info['hide']))
     poses(first, third, 'new')
     f = body_frame(third); s.frame_set(f); a = own(); state = scene_state(skip={first.name})

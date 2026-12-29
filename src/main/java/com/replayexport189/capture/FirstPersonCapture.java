@@ -52,9 +52,10 @@ public final class FirstPersonCapture {
     private final HandCapture hand;
     private float handFov;
 
-    public FirstPersonCapture(UUID player, boolean arms, boolean items) {
+    /** @param ticksPerStep game ticks between two steps of the exported scene */
+    public FirstPersonCapture(UUID player, boolean arms, boolean items, double ticksPerStep) {
         this.player = player;
-        hand = arms || items ? new HandCapture(arms, items) : null;
+        hand = arms || items ? new HandCapture(arms, items, ticksPerStep) : null;
     }
 
     private interface Look {
@@ -69,7 +70,7 @@ public final class FirstPersonCapture {
     }
 
     /** @return the player at this moment, or null */
-    EntityPlayer player(Minecraft mc) {
+    public EntityPlayer player(Minecraft mc) {
         return find(mc);
     }
 

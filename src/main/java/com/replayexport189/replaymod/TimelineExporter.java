@@ -74,6 +74,8 @@ public final class TimelineExporter {
     public UUID firstPerson;
     /** Also capture that player's own arms and held items, as separate objects. */
     public boolean arms, items;
+    /** Export the world around that player too, not only around the path's camera. */
+    public boolean around;
     /** Up to how many blocks from the camera particles are captured: {@link ParticleCapture#NEAR}, {@link ParticleCapture#WIDE} or 0 for none. */
     public int particles;
     /** Only during the capture. Tests also look at it. */
@@ -174,7 +176,7 @@ public final class TimelineExporter {
             mc.displayGuiScreen(previous);
             throw e;
         }
-        if (firstPerson != null) eyes = new FirstPersonCapture(firstPerson, arms, items);
+        if (firstPerson != null) eyes = new FirstPersonCapture(firstPerson, arms, items, 20.0 / (RATE * steps));
         effects = null;
         if (particles > 0 && Dice.ready()) effects = new ParticleCapture(particles, eyes);
         else if (particles > 0) notes.add("Particles were not exported: the part of this mod that Forge loads at the start is missing, or another mod has replaced the game's particle code.");
@@ -208,13 +210,13 @@ public final class TimelineExporter {
                             + "(at " + ExportScreen.clock(clock) + " in the recording). Make one camera path for each world and export them separately.");
                 }
                 double[] at = camera.sample(mc, origin, step, steps, partial);
-                if (!between) world.sample(sample, mc.getRenderViewEntity(), at[0] + origin[0], at[1] + origin[1], at[2] + origin[2], partial);
-                if (eyes != null) {
-                    BlockPos cell = eyes.sample(mc, origin, partial);
+                BlockPos cell = eyes == null ? null : eyes.sample(mc, origin, partial);
+                if (!between) {
+                    world.sample(sample, mc.getRenderViewEntity(), at[0] + origin[0], at[1] + origin[1], at[2] + origin[2], around ? cell : null, partial);
                     Integer n = world.firstPersonCells.get(cell);
-                    if (cell != null && !between) world.firstPersonCells.put(cell, n == null ? 1 : n + 1);
+                    if (cell != null) world.firstPersonCells.put(cell, n == null ? 1 : n + 1);
                 }
-                entities.sample(mc, origin, step, partial);
+                entities.sample(mc, origin, step, partial, eyes == null ? null : eyes.player(mc));
                 if (eyes != null) eyes.hand(mc, entities, world, step, partial);
                 if (effects != null) effects.sample(origin, step, partial, entities.lightmap);
                 if (testListener != null && !between) testListener.onSample(sample, partial);
@@ -412,7 +414,7 @@ public final class TimelineExporter {
                         + (steps > 1 ? " (shown only with the Blender helper)" : ""),
                 "recording from " + begin + " to " + clock + " ms; " + between + " samples lie between two game ticks",
                 "world: " + mesher.regions + " meshes, " + mesher.quads + " faces, light " + (shaded ? "as in Minecraft" : "none"),
-                "area: " + mesher.missing + " of " + mesher.chunks + " chunks near the camera are not in the recording",
+                "area: " + mesher.missing + " of " + mesher.chunks + " chunks near the camera" + (around && eyes != null ? " and the first-person player" : "") + " are not in the recording",
                 mesher.specialBlocks + " special blocks, " + mesher.animatedTextures() + " animated textures",
                 world.changes + " block changes in " + mesher.timedMeshes + " timed meshes, " + mesher.lightMeshes + " meshes for changing light",
                 mesher.sealedBlocks + " blocks skipped because other blocks hide them completely, " + mesher.barriers + " because they are barriers",
@@ -440,15 +442,19 @@ public final class TimelineExporter {
             return;
         }
         archive.putExtra("firstPerson", 1);
-        archive.putJson(FirstPersonFile.JSON, eyes.info(RATE, steps, rigs.names(firstPerson)));
+        com.google.gson.JsonObject info = eyes.info(RATE, steps, rigs.names(firstPerson));
+        rigs.firstPerson(info);
+        archive.putJson(FirstPersonFile.JSON, info);
         archive.putFile(FirstPersonFile.DATA, eyes.data());
         String who = "First-person camera: ";
         double away = eyes.missing() / (double) steps;
         if (away >= 1) notes.add(who + eyes.name() + " is not there for " + seconds(away) + ". The camera waits where it was.");
         if (mesher.firstPersonOutside > 0) notes.add(who + "it is outside the exported world for " + seconds(mesher.firstPersonOutside)
-                + ", where it sees no blocks. A larger world area helps.");
+                + ", where it sees no blocks. Switch \"World\" on in the export window, or choose a larger world area.");
+        if (mesher.firstPersonUnrecorded > 0) notes.add(who + "for " + seconds(mesher.firstPersonUnrecorded)
+                + " it is where the recording has no blocks at all, so it sees none.");
         if (mesher.firstPersonClosed > 0) notes.add(who + "for " + seconds(mesher.firstPersonClosed)
-                + " it is in a closed room that the other camera cannot see into. The walls of that room are missing.");
+                + " it is in a closed room that the other camera cannot see into. The walls of that room are missing. \"World\" in the export window adds them.");
         int[] over = eyes.overlays();
         String[] what = {"under water", "on fire", "inside a block"};
         for (int i = 0; i < 3; i++) if (over[i] > 0) notes.add(who + eyes.name() + " is " + what[i] + " for " + seconds(over[i] / (double) steps)

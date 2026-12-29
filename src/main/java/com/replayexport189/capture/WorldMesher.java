@@ -35,7 +35,7 @@ public final class WorldMesher {
     public int sealedBlocks;
     public int specialBlocks;
     /** Samples in which the first-person camera is outside the chosen area, or in a closed space that was left out. */
-    public int firstPersonOutside, firstPersonClosed;
+    public int firstPersonOutside, firstPersonClosed, firstPersonUnrecorded;
 
     public WorldMesher(WorldRecorder rec) {
         this.rec = rec;
@@ -55,6 +55,7 @@ public final class WorldMesher {
         Reach reach = new Reach();
         for (Map.Entry<BlockPos, Integer> e : rec.firstPersonCells.entrySet()) {
             if (!isWanted(e.getKey())) firstPersonOutside += e.getValue();
+            else if (!world.columns.containsKey(WorldSnapshot.key(e.getKey().getX() >> 4, e.getKey().getZ() >> 4))) firstPersonUnrecorded += e.getValue();
             else if (reach.closed(e.getKey())) firstPersonClosed += e.getValue();
         }
         // region -> its columns, and still special blocks per region

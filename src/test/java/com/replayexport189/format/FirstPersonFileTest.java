@@ -57,6 +57,18 @@ public class FirstPersonFileTest {
         }
     }
 
+    @Test
+    public void whatLooksDifferentFromThere() {
+        java.util.Set<String> names = new java.util.HashSet<String>(java.util.Arrays.asList("A", "A_shadow", "Snowball_1"));
+        String shadows = "'shadows':{'A_shadow':[[0,0.5],[3,0]]}", turning = "'turning':{'Snowball_1':{'snowball':1,'fire_layer_0':2}}", views = "'views':[[0,1,2,3,-4],[1,1,2,3,-4]]";
+        for (String good : new String[]{"", shadows, turning + "," + views, shadows + "," + turning + "," + views})
+            assertNull(good, FirstPersonFile.seenProblem(new JsonParser().parse("{" + good + "}").getAsJsonObject(), names));
+        for (String bad : new String[]{turning, views, "'shadows':{'B_shadow':[[0,1]]}", "'shadows':{'A_shadow':[]}", "'shadows':{'A_shadow':[[0,-1]]}",
+                "'shadows':{'A_shadow':[[1,1],[1,0]]}", "'shadows':{'A_shadow':[[0,1,1]]}", "'turning':{'C':{'x':1}}," + views, "'turning':{'A':{'x':3}}," + views,
+                turning + ",'views':[]", turning + ",'views':[[0,1,2,3]]", turning + ",'views':[[0,1,2,3,NaN]]"})
+            assertNotNull(bad, FirstPersonFile.seenProblem(new JsonParser().parse("{" + bad + "}").getAsJsonObject(), names));
+    }
+
     private File save(String info, byte[] data) throws IOException {
         ReplayArchive a = new ReplayArchive(new int[]{0, 0, 0}, Collections.<String, String>emptyMap());
         CapturedEntity camera = new CapturedEntity();

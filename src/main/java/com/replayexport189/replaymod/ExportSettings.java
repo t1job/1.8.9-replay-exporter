@@ -22,6 +22,8 @@ public final class ExportSettings {
     public String firstPerson = "";
     /** With a first-person camera: also that player's own arms, and what they hold. */
     public boolean arms = true, items = true;
+    /** With a first-person camera: also the world around that player. */
+    public boolean around = true;
     /** Particles up to this many blocks from the camera: 0 for none, 16 as in the game, or 64. */
     public int particles;
     /** Where exports go; relative paths start in the game folder. */
@@ -50,6 +52,7 @@ public final class ExportSettings {
         if (p.getProperty("firstPerson", "").trim().matches("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) s.firstPerson = p.getProperty("firstPerson").trim();
         s.arms = !"no".equals(p.getProperty("firstPersonArms", "").trim());
         s.items = !"no".equals(p.getProperty("firstPersonItems", "").trim());
+        s.around = !"no".equals(p.getProperty("firstPersonWorld", "").trim());
         String particles = p.getProperty("particles", "").trim();
         s.particles = particles.equals("near") ? 16 : particles.equals("wide") ? 64 : 0;
         if (!p.getProperty("folder", "").trim().isEmpty()) s.folder = p.getProperty("folder").trim();
@@ -64,13 +67,14 @@ public final class ExportSettings {
         p.setProperty("firstPerson", firstPerson);
         p.setProperty("firstPersonArms", arms ? "yes" : "no");
         p.setProperty("firstPersonItems", items ? "yes" : "no");
+        p.setProperty("firstPersonWorld", around ? "yes" : "no");
         p.setProperty("particles", particles == 0 ? "none" : particles == 16 ? "near" : "wide");
         p.setProperty("folder", folder.replace('\\', '/'));
         File dir = file.getAbsoluteFile().getParentFile();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
         OutputStream out = new FileOutputStream(file);
         try {
-            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, firstPerson a player id or empty, firstPersonArms and firstPersonItems yes or no, particles none, near or wide, folder with / between names");
+            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, firstPerson a player id or empty, firstPersonArms, firstPersonItems and firstPersonWorld yes or no, particles none, near or wide, folder with / between names");
         } finally {
             out.close();
         }

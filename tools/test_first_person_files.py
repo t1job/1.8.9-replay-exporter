@@ -1,5 +1,5 @@
 """Damaged, newer and unusual first-person files, other frame rates, two replays in one scene:
-blender --background --python-exit-code 3 --python tools/test_first_person_files.py -- a.replay b.replay workdir     (both with first-person camera)"""
+blender --background --python-exit-code 3 --python tools/test_first_person_files.py -- a.replay b.replay workdir     (both with first-person camera, without arms and items)"""
 import importlib.util, json, os, struct, sys, zipfile
 import addon_utils, bpy
 import numpy as np
@@ -54,7 +54,11 @@ damaged = dict(
     json_list=dict(first_person__json=b'[]'), extras_list=dict(extras__json=b'[]'), extras_text=dict(extras__json=b'{'), no_player=dict(first_person__json=drop('player')),
     no_hide=dict(first_person__json=drop('hide')), no_steps=dict(first_person__json=js(betweenSteps=0)), steps_text=dict(first_person__json=js(betweenSteps='x')),
     infinite=dict(first_person__bin=lambda d: inf + d[8:]), fov_zero=dict(first_person__bin=lambda d: d[:56] + bytes(8) + d[64:]), fov_200=dict(first_person__bin=lambda d: d[:56] + struct.pack('>d', 200) + d[64:]),
-    never_there=dict(first_person__bin=lambda d: nan * (len(d) // 8)))
+    never_there=dict(first_person__bin=lambda d: nan * (len(d) // 8)),
+    shadow_negative=dict(first_person__json=js(shadows={'X_shadow': [[0, -1]]})), shadow_text=dict(first_person__json=js(shadows={'X_shadow': 'dark'})), shadow_short=dict(first_person__json=js(shadows={'X_shadow': [[0]]})),
+    turning_alone=dict(first_person__json=lambda d: drop('views')(js(turning={'X': {'y': 1}})(d))), views_alone=dict(first_person__json=lambda d: drop('turning')(js(views=[[0, 1, 2, 3, 4]])(d))),
+    views_narrow=dict(first_person__json=js(turning={'X': {'y': 1}}, views=[[0, 1, 2]])), views_back=dict(first_person__json=js(turning={'X': {'y': 1}}, views=[[3, 1, 2, 3, 4], [0, 1, 2, 3, 4]])),
+    views_nan=dict(first_person__json=js(turning={'X': {'y': 1}}, views=[[0, 1, float('nan'), 3, 4]])), turning_text=dict(first_person__json=js(turning={'X': {'y': 'z'}}, views=[[0, 1, 2, 3, 4]])))
 empty(); bpy.ops.worldexport.import_replay(filepath=a); before = sorted(o.name for o in bpy.data.objects), len(bpy.data.materials), len(bpy.data.node_groups)
 for name, change in damaged.items():
     try: h.setup(edited(name, **change), report=print); error = 'no error'

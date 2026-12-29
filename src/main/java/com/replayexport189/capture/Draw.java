@@ -24,6 +24,8 @@ final class Draw {
     boolean cull;
     /** How many times the same part was already drawn in the same place, as with dyed leather and its trim. */
     int stacked;
+    /** The game turns it to the viewer: 0 no, 1 completely (snowballs, orbs), 2 only around the vertical axis (flames). */
+    int turning;
 
     /** Texture and the render state that changes how it looks. */
     static final class Surface {

@@ -55,7 +55,7 @@ public final class WorldRecorder implements IWorldAccess {
     final Map<BlockPos, List<Version>> changed = new LinkedHashMap<BlockPos, List<Version>>();
     final Set<Long> wanted = new LinkedHashSet<Long>();
     final Set<BlockPos> cameraCells = new HashSet<BlockPos>();
-    /** Blocks the first-person camera was in, and for how many samples. It does not change the world, only what is warned about. */
+    /** Blocks the first-person camera was in, and for how many samples. On its own this only decides what is warned about. */
     public final Map<BlockPos, Integer> firstPersonCells = new LinkedHashMap<BlockPos, Integer>();
     final Set<String> failed = new java.util.TreeSet<String>();
     /** Number of single block changes seen during the export. */
@@ -89,9 +89,24 @@ public final class WorldRecorder implements IWorldAccess {
         level.removeWorldAccess(this);
     }
 
-    /** Call once per sample, after the replay has been advanced. */
-    public void sample(int sample, Entity view, double cameraX, double cameraY, double cameraZ, float partial) throws Exception {
-        BlockPos cell = new BlockPos(cameraX, cameraY, cameraZ);
+    /**
+     * Call once per sample, after the replay has been advanced.
+     *
+     * @param second where another camera is that needs a world around it too, or null
+     */
+    public void sample(int sample, Entity view, double cameraX, double cameraY, double cameraZ, BlockPos second, float partial) throws Exception {
+        area(new BlockPos(cameraX, cameraY, cameraZ));
+        if (second != null) area(second);
+        for (long key : dirtyChunks)
+            for (int y = 0; y <= MAX_SECTION; y++) dirtyLight.add(new BlockPos((int) (key >> 32), y, (int) key));
+        if (sample % LIGHT_INTERVAL == 0 || !dirtyChunks.isEmpty()) copyLight(sample);
+        applyChanges(sample);
+        relightChanged(sample);
+        sampleSpecials(sample, view, partial);
+    }
+
+    /** Copies the chunks around a camera that are not there yet. Rooms a camera has been in count as visible. */
+    private void area(BlockPos cell) {
         cameraCells.add(cell);
         int cx = cell.getX() >> 4, cz = cell.getZ() >> 4;
         // One extra ring, so faces on the edge of the area are culled against their real neighbours
@@ -107,12 +122,6 @@ public final class WorldRecorder implements IWorldAccess {
                 track(x, z, -1);
             }
         }
-        for (long key : dirtyChunks)
-            for (int y = 0; y <= MAX_SECTION; y++) dirtyLight.add(new BlockPos((int) (key >> 32), y, (int) key));
-        if (sample % LIGHT_INTERVAL == 0 || !dirtyChunks.isEmpty()) copyLight(sample);
-        applyChanges(sample);
-        relightChanged(sample);
-        sampleSpecials(sample, view, partial);
     }
 
     /**

@@ -147,6 +147,7 @@ public final class AutoExport {
                     click(dialog.button(ExportScreen.PARTICLES));
                 ReplayExportMod.LOGGER.info("UI test: " + dialog.button(ExportScreen.PARTICLES).displayString);
             }
+            if (config.has("uiWithoutWorld")) click(((ExportScreen) mc.currentScreen).button(ExportScreen.WORLD));
             if (config.has("uiWithoutItems")) click(((ExportScreen) mc.currentScreen).button(ExportScreen.ITEMS));
         } else if (uiTick == 150) {
             shot("ui_20");
@@ -278,6 +279,7 @@ public final class AutoExport {
         if (config.has("pov")) exporter.firstPerson = player(handler, config.get("pov").getAsString()).id;
         exporter.arms = config.has("arms") && config.get("arms").getAsBoolean();
         exporter.items = config.has("items") && config.get("items").getAsBoolean();
+        exporter.around = config.has("around") && config.get("around").getAsBoolean();
         if (config.has("particles")) exporter.particles = config.get("particles").getAsInt();
         if (config.has("particleSetting")) mc.gameSettings.particleSetting = config.get("particleSetting").getAsInt();
         final int every = config.has("particleReference") ? config.get("particleReference").getAsInt() : 0;

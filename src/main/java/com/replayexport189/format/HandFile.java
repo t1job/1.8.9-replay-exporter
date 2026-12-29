@@ -115,4 +115,16 @@ public final class HandFile {
         for (JsonElement t : m.getAsJsonArray("texture")) if (t.getAsInt() < 0 || t.getAsInt() >= textures) return false;
         return true;
     }
+
+    /**
+     * The game's own counter for moving blocks depends on how long the game has been running. They follow the time of the
+     * scene instead, exactly like the same blocks in the exported world.
+     */
+    public static int frame(int tick, int[] times, int[] frames) {
+        int all = 0;
+        for (int t : times) all += t;
+        int at = all < 1 ? 0 : tick % all, i = 0;
+        while (i < times.length - 1 && at >= times[i]) at -= times[i++];
+        return frames[i];
+    }
 }

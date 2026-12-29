@@ -1,9 +1,14 @@
 package com.replayexport189.format;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Map;
 
 /**
  * first_person.bin: one row of eight big-endian doubles per capture step. x y z in blocks relative to the origin,
@@ -38,6 +43,34 @@ public final class FirstPersonFile {
 
     public byte[] bytes() {
         return rows.toByteArray();
+    }
+
+    /**
+     * What looks different from there, all optional. shadows: entity to [sample, strength] rows. turning: entity to its parts
+     * that the game turns to the viewer, 1 completely or 2 only around the vertical axis. views: [step, yaw and pitch of this
+     * view, yaw and pitch of the camera] rows in the game's degrees.
+     */
+    static String seenProblem(JsonObject o, java.util.Set<String> entities) {
+        if (o.has("turning") != o.has("views")) return "turning parts without views";
+        if (o.has("shadows")) for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("shadows").entrySet())
+            if (!entities.contains(e.getKey()) || !rows(e.getValue().getAsJsonArray(), 2, 0)) return "shadow of " + e.getKey();
+        if (o.has("turning")) for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("turning").entrySet()) {
+            if (!entities.contains(e.getKey())) return "turning parts of unknown " + e.getKey();
+            for (Map.Entry<String, JsonElement> p : e.getValue().getAsJsonObject().entrySet())
+                if (p.getValue().getAsInt() != 1 && p.getValue().getAsInt() != 2) return "turning part " + p.getKey() + " of " + e.getKey();
+        }
+        return o.has("views") && !rows(o.getAsJsonArray("views"), 5, -1e9) ? "views" : null;
+    }
+
+    private static boolean rows(JsonArray a, int width, double least) {
+        int last = -1;
+        for (JsonElement e : a) {
+            JsonArray r = e.getAsJsonArray();
+            if (r.size() != width || r.get(0).getAsInt() <= last) return false;
+            last = r.get(0).getAsInt();
+            for (int i = 1; i < width; i++) if (!(r.get(i).getAsDouble() >= least && r.get(i).getAsDouble() < 1e9)) return false;
+        }
+        return a.size() > 0;
     }
 
     /** @return why these bytes are not a good file, or null */

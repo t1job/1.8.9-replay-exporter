@@ -13,7 +13,11 @@ import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.client.renderer.entity.Render;
+import net.minecraft.client.renderer.entity.RenderFireball;
+import net.minecraft.client.renderer.entity.RenderFish;
 import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.entity.RenderSnowball;
+import net.minecraft.client.renderer.entity.RenderXPOrb;
 import net.minecraft.client.renderer.entity.RendererLivingEntity;
 import net.minecraft.client.renderer.entity.layers.LayerRenderer;
 import net.minecraft.entity.Entity;
@@ -117,6 +121,8 @@ public final class EntityCapture {
         final TreeMap<Integer, float[]> overlay = new TreeMap<Integer, float[]>();
         /** Size, height, strength. */
         final Samples shadows = new Samples(3);
+        /** The same as the first-person player sees it: shadows fade with the distance from the viewer. */
+        final Samples eyesShadows = new Samples(3);
         int shapes;
     }
 
@@ -131,6 +137,12 @@ public final class EntityCapture {
     public boolean pickups;
     private long skinWaitBudgetMs = 15000;
     public long nanos;
+    /** The first-person player, and where the game would measure distances from in that view. Null without one. */
+    private EntityPlayer own;
+    double[] eyes;
+    /** Yaw and pitch of the first-person view and of the camera, at the steps in which something turns to the viewer. */
+    final Samples views = new Samples(4);
+    private double[] view;
 
     /** @param steps capture steps per exported sample; those between two samples only refine the motion */
     public EntityCapture(Minecraft mc, float partial, int steps) throws Exception {
@@ -143,7 +155,8 @@ public final class EntityCapture {
         recorder.uninstall();
     }
 
-    public void sample(Minecraft mc, int[] origin, int tick, float partial) throws Exception {
+    /** @param own the player of the first-person camera, or null */
+    public void sample(Minecraft mc, int[] origin, int tick, float partial, EntityPlayer own) throws Exception {
         List<Entity> entities = new ArrayList<Entity>(mc.theWorld.loadedEntityList);
         for (Entity e : entities) if (e instanceof AbstractClientPlayer) prepareSkin(mc, (AbstractClientPlayer) e);
         long started = System.nanoTime();
@@ -153,7 +166,20 @@ public final class EntityCapture {
         boolean hideGui = mc.gameSettings.hideGUI, shadows = mc.gameSettings.entityShadows;
         mc.gameSettings.hideGUI = true; // no name tags
         mc.gameSettings.entityShadows = true;
+        this.own = own;
+        if (own != null) {
+            int perspective = mc.gameSettings.thirdPersonView;
+            mc.gameSettings.thirdPersonView = 0;
+            manager.cacheActiveRenderInfo(mc.theWorld, mc.fontRendererObj, own, null, mc.gameSettings, partial);
+            mc.gameSettings.thirdPersonView = perspective;
+            eyes = new double[]{manager.viewerPosX, manager.viewerPosY, manager.viewerPosZ};
+            this.view = new double[]{manager.playerViewY, manager.playerViewX, 0, 0};
+        }
         manager.cacheActiveRenderInfo(mc.theWorld, mc.fontRendererObj, view, null, mc.gameSettings, partial);
+        if (own != null) {
+            this.view[2] = manager.playerViewY;
+            this.view[3] = manager.playerViewX;
+        }
         GlState.pushAll();
         GL11.glEnable(GL30.GL_RASTERIZER_DISCARD); // the renderers run, but no pixels are drawn
         mc.entityRenderer.enableLightmap();
@@ -235,10 +261,13 @@ public final class EntityCapture {
         RenderHelper.enableStandardItemLighting();
         OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, packed & 0xFFFF, packed >> 16 & 0xFFFF);
         FixedRandom.frame(manager, e, tick);
+        double[] eyesShadow = own == null || e == own ? null : eyesShadow(manager, render, e, partial);
         recorder.begin();
+        int body;
         try {
             float yaw = e.prevRotationYaw + (e.rotationYaw - e.prevRotationYaw) * partial;
             render.doRender(e, 0, 0, 0, yaw, partial);
+            body = recorder.draws.size();
             recorder.layer(null);
             GlStateManager.disableBlend();
             GlStateManager.color(1, 1, 1, 1);
@@ -251,6 +280,7 @@ public final class EntityCapture {
             recorder.end();
         }
         for (String s : recorder.skipped) unsupported.add(type + ": " + s);
+        if (own != null) turning(render, body, tick);
         if (recorder.draws.isEmpty()) {
             if (!e.isInvisible() && recorder.skipped.isEmpty() && !tracks.containsKey(key))
                 unsupported.add(type + ": the game's renderer drew nothing that can be exported");
@@ -280,7 +310,40 @@ public final class EntityCapture {
         float[] overlay = overlay(e, render, partial);
         if (overlay != null && tick % steps == 0) t.overlay.put(tick / steps, overlay);
         if (recorder.shadow != null) t.shadows.put(tick, recorder.shadow);
+        if (eyesShadow != null) t.eyesShadows.put(tick, eyesShadow);
         store(t, e, tick);
+    }
+
+    /** @return the shadow as it is in the first-person view, or null */
+    private double[] eyesShadow(RenderManager manager, Render<Entity> render, Entity e, float partial) {
+        double x = manager.viewerPosX, y = manager.viewerPosY, z = manager.viewerPosZ;
+        recorder.begin();
+        try {
+            manager.viewerPosX = eyes[0];
+            manager.viewerPosY = eyes[1];
+            manager.viewerPosZ = eyes[2];
+            render.doRenderShadowAndFire(e, 0, 0, 0, 0, partial);
+        } finally {
+            recorder.end();
+            manager.viewerPosX = x;
+            manager.viewerPosY = y;
+            manager.viewerPosZ = z;
+            GlStateManager.disableBlend();
+            GlStateManager.color(1, 1, 1, 1);
+        }
+        return recorder.shadow;
+    }
+
+    /** Notes what the game turns to the viewer, which is somebody else in the first-person view. */
+    private void turning(Render<?> render, int body, int tick) {
+        boolean flat = render instanceof RenderSnowball || render instanceof RenderFireball || render instanceof RenderXPOrb || render instanceof RenderFish;
+        boolean any = false;
+        for (int i = 0; i < recorder.draws.size(); i++) {
+            Draw d = recorder.draws.get(i);
+            d.turning = i >= body ? 2 : flat && !d.surface.texture.equals(Draw.PLAIN) ? 1 : 0; // a fishing line is plain
+            any |= d.turning > 0;
+        }
+        if (any) views.put(tick, view);
     }
 
     /** The tint RendererLivingEntity.setBrightness has just used. */

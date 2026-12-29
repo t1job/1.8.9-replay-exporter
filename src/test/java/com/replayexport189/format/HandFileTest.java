@@ -63,4 +63,12 @@ public class HandFileTest {
         }
         assertNotNull(problem(INFO, new byte[0]));
     }
+
+    @Test
+    public void movingBlocksInTheHandFollowTheTimeOfTheScene() {
+        int[] times = {2, 1, 3}, pictures = {0, 2, 1}, shown = {0, 0, 2, 1, 1, 1, 0, 0, 2};
+        for (int tick = 0; tick < shown.length; tick++) assertEquals("tick " + tick, shown[tick], HandFile.frame(tick, times, pictures));
+        assertEquals(1, HandFile.frame(600005, times, pictures));
+        assertEquals(0, HandFile.frame(7, new int[]{0}, new int[]{0}));
+    }
 }

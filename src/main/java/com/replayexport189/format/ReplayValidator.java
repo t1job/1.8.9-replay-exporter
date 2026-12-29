@@ -94,6 +94,8 @@ public final class ReplayValidator {
         JsonObject o = json(FirstPersonFile.JSON);
         check(o.has("player") && o.get("samplesPerSecond").getAsInt() > 0 && o.get("betweenSteps").getAsInt() > 0, "first-person camera without player or rate");
         for (com.google.gson.JsonElement e : o.getAsJsonArray("hide")) check(entities.contains(e.getAsString()), "first-person camera hides unknown " + e);
+        String odd = FirstPersonFile.seenProblem(o, entities);
+        check(odd == null, "first-person camera: " + odd);
         String problem = FirstPersonFile.problem(bytes(FirstPersonFile.DATA), o.get("poses").getAsInt());
         check(problem == null, "first-person camera: " + problem);
     }

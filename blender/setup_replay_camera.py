@@ -534,6 +534,13 @@ def read_first_person(z, files):
     if not there.any() or not np.isfinite(rows[there]).all() or not ((rows[there, 7] > 0) & (rows[there, 7] < 180)).all():
         raise ValueError("first-person camera has impossible values")
     first["player"], first["hide"] = str(first["player"]), [str(n) for n in first["hide"]]
+    first["shadows"], first["turning"] = first.get("shadows", {}), first.get("turning", {})  # not in files of earlier versions
+    first["views"] = np.array(first.get("views", []), float).reshape(-1, 5)
+    shadows = [np.array(rows, float).reshape(-1, 2) for rows in first["shadows"].values()]
+    if not all(len(s) and (s >= 0).all() and np.isfinite(s).all() for s in shadows) or not np.isfinite(first["views"]).all() \
+            or (np.diff(first["views"][:, 0]) < 1).any() or bool(first["turning"]) != bool(len(first["views"])):
+        raise ValueError("first-person view of shadows or flat things is broken")
+    first["turning"] = {name: {part: int(kind) for part, kind in parts.items()} for name, parts in first["turning"].items()}
     return first
 
 
@@ -612,22 +619,7 @@ def _curves(owner, path, times, values, interpolation):
 def _hide_own_body(number, names):
     """The game does not draw the player you look through. One switch follows the scene's camera, however it is changed: by
     hand, by timeline markers or by a script. It is saved in the .blend and works without this helper."""
-    tree = bpy.data.node_groups.new("First person: hide own body", "GeometryNodeTree")
-    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-    source, switch, sink = (tree.nodes.new(k) for k in ("NodeGroupInput", "GeometryNodeSwitch", "NodeGroupOutput"))
-    switch.input_type = "GEOMETRY"
-    tree.links.new(source.outputs[0], switch.inputs["False"])
-    tree.links.new(switch.outputs[0], sink.inputs[0])
-    driver = switch.inputs["Switch"].driver_add("default_value").driver
-    driver.type = "SCRIPTED"
-    camera = driver.variables.new()
-    camera.name, camera.type = "camera", "CONTEXT_PROP"
-    camera.targets[0].context_property = "ACTIVE_SCENE"
-    camera.targets[0].data_path = f'camera["{FIRST}"]'
-    camera.targets[0].use_fallback_value, camera.targets[0].fallback_value = True, 0  # any other camera
-    driver.expression = f"camera == {number}"  # simple enough that Blender runs it without permission for scripts
-    tree[FIRST] = number
+    tree, _ = _in_first_person("First person: hide own body", number)
     for name in names:
         for rig in _rigs(name):
             for part in rig.children_recursive:
@@ -635,7 +627,105 @@ def _hide_own_body(number, names):
                     part.modifiers.new("Hidden in first person", "NODES").node_group = tree
 
 
-def first_person(first, collection, third, frame, smooth):
+def _drive(socket, expression):
+    """Lets a socket follow the number of the first-person camera in use; 0 is any other camera."""
+    driver = socket.driver_add("default_value").driver
+    driver.type = "SCRIPTED"
+    camera = driver.variables.new()
+    camera.name, camera.type = "camera", "CONTEXT_PROP"
+    camera.targets[0].context_property = "ACTIVE_SCENE"
+    camera.targets[0].data_path = f'camera["{FIRST}"]'
+    camera.targets[0].use_fallback_value, camera.targets[0].fallback_value = True, 0  # any other camera
+    driver.expression = expression  # simple enough that Blender runs it without permission for scripts
+
+
+def _in_first_person(name, number):
+    """A geometry node group that passes everything on, except through this camera. Returns it and the socket for that case."""
+    tree = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    tree.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    source, switch, sink = (tree.nodes.new(k) for k in ("NodeGroupInput", "GeometryNodeSwitch", "NodeGroupOutput"))
+    switch.input_type = "GEOMETRY"
+    tree.links.new(source.outputs[0], switch.inputs["False"])
+    tree.links.new(switch.outputs[0], sink.inputs[0])
+    _drive(switch.inputs["Switch"], f"camera == {number}")
+    tree[FIRST] = number
+    return tree, switch.inputs["True"]
+
+
+def _shadows_from_there(shadows, number, frame, look):
+    """The game's round shadows fade with the distance from the viewer, so each camera has its own strength."""
+    for name, rows in shadows.items():
+        for rig in _rigs(name):
+            for obj in rig.children_recursive:
+                if obj.type != "MESH":
+                    continue
+                obj["mc_first"] = number
+                _key(obj, "mc_shadow_first", [[r[0], float(r[1])] for r in rows], frame, 1)
+                mat = obj.active_material
+                if not look or not mat or "First person" in mat.node_tree.nodes:
+                    continue
+                n, old = _Nodes(mat.node_tree), next((x for x in mat.node_tree.nodes if getattr(x, "attribute_name", "") == "mc_shadow"), None)
+                if not old:
+                    continue
+                camera = n.new("ShaderNodeValue", name="First person", label="First-person camera in use")
+                _drive(camera.outputs[0], "camera")
+                here = n.math("COMPARE", camera.outputs[0], n.attribute("mc_first").outputs["Fac"], 0.1)
+                to = [link.to_socket for link in old.outputs["Fac"].links]
+                both = n.pick(here, old.outputs["Fac"], n.attribute("mc_shadow_first").outputs["Fac"])
+                for socket in to:
+                    n.feed(socket, both)
+
+
+def _turn_to_there(first, number, frame, smooth):
+    """Snowballs, orbs and flames are flat, and the game turns them to the viewer. In the file they face the camera of the path."""
+    steps, rows = first["betweenSteps"], first["views"]
+    whole = rows[rows[:, 0] % steps == 0]
+    if not smooth and len(whole):
+        rows = whole
+    every = steps if not smooth and len(whole) else 1
+    parts = [(o, kinds) for name, kinds in first["turning"].items() for rig in _rigs(name) for o in rig.children_recursive if o.type == "MESH"]
+    if not parts:
+        return
+    # The turn from one view to the other, in the axes of the meshes. All entities have the same
+    up = parts[0][0].matrix_world.to_quaternion().inverted() @ mathutils.Quaternion((1, 0, 0), math.pi / 2)
+    level = lambda yaw: mathutils.Quaternion((0, 1, 0), math.radians(180 - yaw))
+    view = lambda yaw, pitch: level(yaw) @ mathutils.Quaternion((1, 0, 0), math.radians(-pitch))
+    turns = [], []
+    for _, yaw, pitch, old_yaw, old_pitch in rows.tolist():
+        for list_, q in zip(turns, (view(yaw, pitch) @ view(old_yaw, old_pitch).inverted(), level(yaw) @ level(old_yaw).inverted())):
+            q = up @ q @ up.inverted()
+            list_.append(-q if list_ and q.dot(list_[-1]) < 0 else q)
+    tree, sink = _in_first_person("First person: turn to the viewer", number)
+    n = _Nodes(tree)
+    kind = n.new("GeometryNodeInputNamedAttribute", data_type="INT")
+    kind.inputs["Name"].default_value = "mc_turning"
+    geometry = next(x for x in tree.nodes if x.type == "GROUP_INPUT").outputs[0]
+    times = frame(rows[:, 0] / steps)
+    interpolation = np.where(np.diff(rows[:, 0], append=rows[-1, 0] + every) > every, 0, 1).astype(np.int32)
+    for i, list_ in enumerate(turns):
+        turn = n.new("FunctionNodeQuaternionToRotation", name=("Flat things", "Flames")[i])
+        for k in range(4):
+            values = [q[k] for q in list_]
+            turn.inputs[k].default_value = values[0]
+            if len(values) > 1:
+                _curves(tree, f'nodes["{turn.name}"].inputs[{k}].default_value', times, [values], interpolation)
+        rotate, move = n.new("FunctionNodeRotateVector"), n.new("GeometryNodeSetPosition")
+        n.feed(rotate.inputs[0], n.new("GeometryNodeInputPosition").outputs[0])
+        n.feed(rotate.inputs[1], turn.outputs[0])
+        n.feed(move.inputs["Geometry"], geometry)
+        n.feed(move.inputs["Selection"], n.math("COMPARE", kind.outputs["Attribute"], i + 1, 0.1))
+        n.feed(move.inputs["Position"], rotate.outputs[0])
+        geometry = move.outputs[0]
+    n.feed(sink, geometry)
+    for obj, kinds in parts:
+        groups = {g.index: kinds.get(g.name, 0) for g in obj.vertex_groups}
+        values = [max((groups.get(g.group, 0) for g in v.groups), default=0) for v in obj.data.vertices]
+        obj.data.attributes.new("mc_turning", "INT", "POINT").data.foreach_set("value", values)
+        obj.modifiers.new("Turned to the viewer in first person", "NODES").node_group = tree
+
+
+def first_person(first, collection, third, frame, smooth, look):
     """Adds the camera of one player. Nothing of the camera path is touched."""
     steps, rows = first["betweenSteps"], first["rows"]
     every = 1 if smooth else steps
@@ -661,6 +751,9 @@ def first_person(first, collection, third, frame, smooth):
     number = 1 + max((t[FIRST] for t in bpy.data.node_groups if FIRST in t), default=0)
     cam[FIRST], cam[OTHER], cam["player"] = number, third, first["player"]
     _hide_own_body(number, first["hide"])
+    _shadows_from_there(first["shadows"], number, frame, look)
+    if len(first["views"]):
+        _turn_to_there(first, number, frame, smooth)
     return cam
 
 
@@ -1485,7 +1578,7 @@ def setup(path, look=True, shadows="MINECRAFT", smooth=True, report=print, first
             report("The first-person camera in this file needs a newer version of this helper")
         else:
             times = lambda sample: first_frame + sample * step
-            eyes = first_person(replay["first"], empty.users_collection[0], cam, times, smooth)
+            eyes = first_person(replay["first"], empty.users_collection[0], cam, times, smooth, look and shadows == "MINECRAFT")
             if not eyes:
                 report("The first-person player is never there in this file")
             elif replay["hand"] and (arms or items):

@@ -19,6 +19,7 @@ import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.client.renderer.entity.RenderPlayer;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureClock;
 import net.minecraft.client.renderer.texture.TextureCompass;
 import net.minecraft.client.resources.data.AnimationMetadataSection;
 import net.minecraft.entity.Entity;
@@ -107,9 +108,10 @@ final class HandCapture {
     int underWater, burning, insideBlock;
     long nanos;
 
-    HandCapture(boolean arms, boolean items) {
+    HandCapture(boolean arms, boolean items, double ticksPerStep) {
         this.arms = arms;
         this.items = items;
+        this.ticksPerStep = ticksPerStep;
     }
 
     private interface Look {
@@ -285,7 +287,7 @@ final class HandCapture {
             }
             p.first = d; // the skin may have arrived in the meantime
             p.matrices.put(step, d.matrix);
-            for (Picture m : p.moving) m.show(step, frame(m, recorder));
+            for (Picture m : p.moving) m.show(step, frame(m, recorder, (int) Math.floor(step * ticksPerStep + 1e-6)));
         }
     }
 
@@ -312,7 +314,9 @@ final class HandCapture {
         return m;
     }
 
-    private int frame(Picture m, DrawRecorder recorder) throws IllegalAccessException {
+    private final double ticksPerStep;
+
+    private int frame(Picture m, DrawRecorder recorder, int tick) throws IllegalAccessException {
         TextureAtlasSprite s = m.sprite;
         if (s instanceof TextureCompass) {
             int n = s.getFrameCount(), i = (int) ((needle / (Math.PI * 2) + 1) * n) % n;
@@ -320,6 +324,14 @@ final class HandCapture {
         }
         if (s != null) {
             AnimationMetadataSection a = (AnimationMetadataSection) ANIMATION.get(s);
+            if (a != null && !(s instanceof TextureClock)) {
+                int[] times = new int[a.getFrameCount() == 0 ? s.getFrameCount() : a.getFrameCount()], frames = new int[times.length];
+                for (int i = 0; i < times.length; i++) {
+                    times[i] = a.getFrameTimeSingle(i);
+                    frames[i] = a.getFrameCount() == 0 ? i : a.getFrameIndex(i);
+                }
+                return Math.min(s.getFrameCount() - 1, HandFile.frame(tick, times, frames));
+            }
             int i = FRAME.getInt(s);
             return Math.min(s.getFrameCount() - 1, a == null || a.getFrameCount() == 0 ? i : a.getFrameIndex(i));
         }
