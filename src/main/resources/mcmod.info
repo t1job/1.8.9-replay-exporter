@@ -1,0 +1,8 @@
+[{
+  "modid": "replayexport189",
+  "name": "Replay Export 1.8.9",
+  "description": "Exports ReplayMod recordings to the .replay format used by Igrium's mc-world-export Blender add-on.",
+  "version": "${version}",
+  "mcversion": "1.8.9",
+  "dependencies": ["replaymod"]
+}]

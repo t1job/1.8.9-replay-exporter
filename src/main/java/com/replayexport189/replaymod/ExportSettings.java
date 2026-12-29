@@ -1,0 +1,89 @@
+package com.replayexport189.replaymod;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Properties;
+
+/** The choices of the export dialog, remembered in config/replayexport189.properties. */
+public final class ExportSettings {
+    public static final int MAX_RADIUS = 32;
+
+    /** Chunks to export around the camera path. */
+    public int radius = 2;
+    /** Bake Minecraft's light into the world. */
+    public boolean shaded = true;
+    /** 60 poses per second instead of 20. */
+    public boolean smooth = true;
+    /** Where exports go; relative paths start in the game folder. */
+    public String folder = "replay_exports";
+
+    /** Never fails: a missing or damaged file, or a value that makes no sense, leaves the default. */
+    public static ExportSettings load(File file) {
+        ExportSettings s = new ExportSettings();
+        Properties p = new Properties();
+        try {
+            InputStream in = new FileInputStream(file);
+            try {
+                p.load(in);
+            } finally {
+                in.close();
+            }
+        } catch (IOException e) {
+            return s;
+        } catch (IllegalArgumentException e) { // broken \\u escape, for example from a folder typed with single backslashes
+            return s;
+        }
+        Integer r = radius(p.getProperty("radius", ""));
+        if (r != null) s.radius = r;
+        s.shaded = !"none".equals(p.getProperty("shading", "").trim());
+        s.smooth = !"20".equals(p.getProperty("poses", "").trim());
+        if (!p.getProperty("folder", "").trim().isEmpty()) s.folder = p.getProperty("folder").trim();
+        return s;
+    }
+
+    public void save(File file) throws IOException {
+        Properties p = new Properties();
+        p.setProperty("radius", "" + radius);
+        p.setProperty("shading", shaded ? "minecraft" : "none");
+        p.setProperty("poses", smooth ? "60" : "20");
+        p.setProperty("folder", folder.replace('\\', '/'));
+        File dir = file.getAbsoluteFile().getParentFile();
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create " + dir);
+        OutputStream out = new FileOutputStream(file);
+        try {
+            p.store(out, "Replay Export 1.8.9. radius 0-" + MAX_RADIUS + ", shading minecraft or none, poses 60 or 20, folder with / between names");
+        } finally {
+            out.close();
+        }
+    }
+
+    /** @return the number, or null if it is not one between 0 and the maximum */
+    public static Integer radius(String text) {
+        try {
+            int r = Integer.parseInt(text.trim());
+            return r < 0 || r > MAX_RADIUS ? null : r;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** The typed name without a trailing ".replay". */
+    public static String cleanName(String typed) {
+        String n = typed.trim();
+        return n.toLowerCase(java.util.Locale.ROOT).endsWith(".replay") ? n.substring(0, n.length() - 7).trim() : n;
+    }
+
+    /** @return why a file cannot have this name, or null if it can */
+    public static String nameProblem(String name) {
+        if (name.isEmpty()) return "Type a file name";
+        if (name.length() > 100) return "The file name is too long";
+        if (!name.matches("[^\\\\/:*?\"<>|\\p{Cntrl}]+")) return "A file name cannot contain \\ / : * ? \" < > |";
+        if (name.endsWith(".")) return "A file name cannot end with a dot";
+        if (name.matches("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?")) return "Windows does not allow the name " + name;
+        return null;
+    }
+}

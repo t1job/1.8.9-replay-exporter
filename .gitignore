@@ -1,0 +1,18 @@
+# Tools, caches and build results
+.tools/
+.gradle/
+build/
+run/
+release/
+__pycache__/
+
+# Belongs to the ReplayMod project, never redistribute
+libs/replaymod-*.jar
+
+# Recordings, exports and renders used for testing
+test-data/
+
+# Development reports: their screenshots show other players' names
+docs/Phase*_Report.md
+docs/images/*
+!docs/images/p5_shadows.jpg
